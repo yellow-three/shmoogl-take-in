@@ -4,7 +4,7 @@ import type {
   AppState,
   CalendarInfo,
   ContactRow,
-  EventRow,
+  EventsPage,
   ExportConfig,
   ExportProgress,
   ExportReport,
@@ -41,7 +41,7 @@ export const contactsList = (search: string) =>
 
 export const calendarsList = () => invoke<CalendarInfo[]>("calendars_list");
 export const eventsPage = (calendarName: string | null, offset: number, limit: number) =>
-  invoke<{ rows: EventRow[]; total: number }>("events_page", {
+  invoke<EventsPage>("events_page", {
     calendarName,
     offset,
     limit,

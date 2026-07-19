@@ -524,6 +524,9 @@ pub struct EventRow {
 pub struct EventsPage {
     pub rows: Vec<EventRow>,
     pub total: i64,
+    /// Rows with start > now (they sort first in the DESC agenda); the UI
+    /// lands the scroll just past them, on "today".
+    pub future_count: i64,
 }
 
 pub fn events_page(
@@ -532,6 +535,19 @@ pub fn events_page(
     offset: i64,
     limit: i64,
 ) -> Result<EventsPage> {
+    let now = chrono::Utc::now().timestamp();
+    let future_count: i64 = match calendar_name {
+        Some(cal) => conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE calendar_name = ?1 AND start > ?2",
+            rusqlite::params![cal, now],
+            |r| r.get(0),
+        )?,
+        None => conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE start > ?1",
+            [now],
+            |r| r.get(0),
+        )?,
+    };
     let (total, rows) = match calendar_name {
         Some(cal) => {
             let total: i64 = conn.query_row(
@@ -560,7 +576,11 @@ pub fn events_page(
             (total, rows)
         }
     };
-    Ok(EventsPage { rows, total })
+    Ok(EventsPage {
+        rows,
+        total,
+        future_count,
+    })
 }
 
 fn map_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {

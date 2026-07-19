@@ -138,6 +138,12 @@ export interface EventRow {
   isRecurringInstance: boolean;
 }
 
+export interface EventsPage {
+  rows: EventRow[];
+  total: number;
+  futureCount: number;
+}
+
 // ---- Keep ----
 export interface KeepNote {
   id: number;

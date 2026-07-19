@@ -1,0 +1,68 @@
+# Shmoogl Take-In
+
+**A Google Takeout viewer first, migrator second.** Point it at your pile of
+`takeout-*.zip` files; it shows you everything inside — photos with their real
+dates, mail with your Gmail labels intact, notes, calendars, histories — and
+exports it cleanly organized. No config, no fiddling, nothing extracted,
+nothing modified.
+
+*Works with Google Takeout exports. Not affiliated with Google.*
+
+## What it does
+
+- **Reads archives in place.** Multi-part, multi-hundred-GB exports are
+  stream-indexed into a local SQLite database without extraction. Disk space
+  never blocks viewing. Reopening the app is instant.
+- **The JSON is the truth.** Photo dates, GPS and descriptions live in Takeout's
+  JSON sidecars — matched through every known naming quirk (the late-2024
+  `.supplemental-metadata` rename, ~46-char truncation, `(1)` duplicate moves,
+  cross-part splits, edited copies) with per-item provenance shown in the UI.
+- **Labels survive.** Gmail's `X-Gmail-Labels` header — which every other tool
+  throws away — becomes a browsable folder tree and per-label `.mbox` exports
+  that import into Thunderbird with structure intact.
+- **The Histories tab** unifies the data with no other home: My Activity
+  (HTML and JSON eras), YouTube, Chrome, Google Chat, Voice, Purchases, Tasks.
+- **Export repairs your files.** Photos land in `YYYY/MM` folders with dates,
+  GPS and descriptions written *into the files* (little_exif + bundled
+  exiftool for videos). Keep notes become Obsidian-ready Markdown. Histories
+  become tidy CSV + JSON.
+
+## Stack
+
+Tauri 2 (Rust core + WebView2) · React 19 + TypeScript + Tailwind 4 +
+TanStack Virtual · rusqlite (WAL) · zip · mail-parser · little_exif · scraper.
+
+```
+crates/takein-core   the engine (ingest, detect, parsers, query, thumbs, export)
+crates/takein-cli    headless harness (ingest/stats/verify/export against real data)
+src-tauri            Tauri shell: commands, events, takein:// media protocol
+src/                 the eight-tab frontend
+docs/                the planning package (PRD, FORMATS, ARCHITECTURE, …)
+```
+
+## Building
+
+Windows: needs Rust (MSVC), Node LTS, and either VS Build Tools **or** the
+portable LLVM+xwin toolchain described in `docs/DEV-SETUP.md` (this repo's
+`.cargo/config.toml` is pre-wired for the portable one).
+
+```powershell
+npm install
+npm run tauri dev      # dev app
+npm run tauri build    # NSIS installer + portable exe
+cargo run -p takein-cli -- ingest <folder-of-zips> --db index.db   # headless
+```
+
+## Status
+
+v0.1 MVP — everything in `docs/PRD.md` §MVP: ingest, dashboard, six viewers,
+local organized export. Verified end-to-end against a real 26 GB ZIP64 export
+(574 photos 100% sidecar-matched, 3,809 messages, 18k history items) and a
+synthetic edge-case fixture. Roadmap: `docs/ROADMAP.md` (v2 = Immich/Nextcloud/
+Dawarich push, map viewer).
+
+## License
+
+MIT. Format knowledge for the My Activity/YouTube HTML+JSON eras ported from
+[google_takeout_parser](https://github.com/purarue/google_takeout_parser) (MIT)
+with thanks. ExifTool © Phil Harvey, bundled under the Perl Artistic License.

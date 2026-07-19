@@ -62,11 +62,14 @@ function Agenda(props: { calendarName: string }) {
   const [rows, setRows] = useState<Map<number, EventRow>>(new Map());
   const pending = useRef(new Set<number>());
   const scrollRef = useRef<HTMLDivElement>(null);
+  const landAt = useRef<number | null>(null);
 
   useEffect(() => {
     eventsPage(props.calendarName, 0, PAGE).then((r) => {
       setTotal(r.total);
       setRows(new Map(r.rows.map((row, i) => [i, row])));
+      // Land the scroll on "today" — future recurring instances sort first.
+      landAt.current = r.futureCount > 0 && r.futureCount < r.total ? r.futureCount : null;
     });
   }, [props.calendarName]);
 
@@ -76,6 +79,14 @@ function Agenda(props: { calendarName: string }) {
     estimateSize: () => 56,
     overscan: 15,
   });
+
+  useEffect(() => {
+    if (total !== null && landAt.current !== null) {
+      virt.scrollToIndex(landAt.current, { align: "start" });
+      landAt.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [total]);
 
   const vItems = virt.getVirtualItems();
   useEffect(() => {
