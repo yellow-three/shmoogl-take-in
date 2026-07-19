@@ -28,12 +28,35 @@ pub fn export(ctx: &ExportCtx, format: MailFormat) -> Result<Section> {
         .conn
         .query_row("SELECT COUNT(*) FROM mail_messages", [], |r| r.get(0))?;
 
-    // Skip the giant category labels that would duplicate everything? No —
-    // faithful per-label split; the report lists sizes so the user can prune.
+    // Tracking labels (read-state, priority, Gmail tab categories) would each
+    // duplicate most of the corpus as another multi-GB file while carrying no
+    // folder meaning. They're skipped; real folders + user labels are written.
+    let is_tracking_label = |name: &str| {
+        matches!(name, "Unread" | "Opened" | "Important") || name.starts_with("Category ")
+    };
+    let skipped_labels: Vec<&String> = labels
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| is_tracking_label(n))
+        .collect();
+    if !skipped_labels.is_empty() {
+        section.notes.push(format!(
+            "Skipped read-state/category labels (they'd duplicate the corpus): {}",
+            skipped_labels
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+
     let mut written_total = 0i64;
     let mut label_files: HashMap<String, i64> = HashMap::new();
 
     for (li, (label_id, label_name)) in labels.iter().enumerate() {
+        if is_tracking_label(label_name) {
+            continue;
+        }
         let safe = crate::util::safe_filename(&label_name.replace('/', " - "));
         ctx.rep.send(
             "export",

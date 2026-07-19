@@ -96,7 +96,9 @@ pub fn parse(
                     Err(_) => continue,
                 }
             };
-            let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { continue };
+            let Ok(v) = serde_json::from_slice::<Value>(crate::util::strip_bom(&bytes)) else {
+                continue;
+            };
             let Some(obj) = v.as_object() else { continue };
             // Keep note JSONs have these keys; skip Labels.txt-adjacent files.
             if !obj.contains_key("textContent")

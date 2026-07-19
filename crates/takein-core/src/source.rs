@@ -133,6 +133,9 @@ pub enum Source {
     Zip {
         path: PathBuf,
         archive: zip::ZipArchive<BufReader<File>>,
+        /// normalized (forward-slash) entry path → zip index. Some producers
+        /// write entries with backslashes; lookups always go through this.
+        name_index: HashMap<String, usize>,
     },
     Dir {
         root: PathBuf,
@@ -147,15 +150,29 @@ impl Source {
                     .with_context(|| format!("cannot open {}", path.display()))?;
                 let archive = zip::ZipArchive::new(BufReader::new(f))
                     .with_context(|| format!("cannot read zip {}", path.display()))?;
+                let mut name_index = HashMap::with_capacity(archive.len());
+                for i in 0..archive.len() {
+                    if let Some(name) = archive.name_for_index(i) {
+                        name_index.insert(name.replace('\\', "/"), i);
+                    }
+                }
                 Ok(Source::Zip {
                     path: path.to_path_buf(),
                     archive,
+                    name_index,
                 })
             }
             ArchiveKind::Dir => Ok(Source::Dir {
                 root: path.to_path_buf(),
             }),
         }
+    }
+
+    fn zip_index(name_index: &HashMap<String, usize>, entry_path: &str) -> Result<usize> {
+        name_index
+            .get(entry_path)
+            .copied()
+            .ok_or_else(|| anyhow!("entry {entry_path}: not found in archive"))
     }
 
     /// Enumerate all entries (files only for dirs; zips also record dirs).
@@ -187,10 +204,13 @@ impl Source {
     /// Read a whole entry into memory.
     pub fn read_all(&mut self, entry_path: &str) -> Result<Vec<u8>> {
         match self {
-            Source::Zip { archive, .. } => {
-                let mut f = archive
-                    .by_name(entry_path)
-                    .map_err(|e| anyhow!("entry {entry_path}: {e}"))?;
+            Source::Zip {
+                archive,
+                name_index,
+                ..
+            } => {
+                let idx = Self::zip_index(name_index, entry_path)?;
+                let mut f = archive.by_index(idx)?;
                 let mut buf = Vec::with_capacity(f.size() as usize);
                 f.read_to_end(&mut buf)?;
                 Ok(buf)
@@ -206,10 +226,13 @@ impl Source {
     /// Read at most `limit` bytes from the start of an entry (format sniffing).
     pub fn read_head(&mut self, entry_path: &str, limit: usize) -> Result<Vec<u8>> {
         match self {
-            Source::Zip { archive, .. } => {
-                let f = archive
-                    .by_name(entry_path)
-                    .map_err(|e| anyhow!("entry {entry_path}: {e}"))?;
+            Source::Zip {
+                archive,
+                name_index,
+                ..
+            } => {
+                let idx = Self::zip_index(name_index, entry_path)?;
+                let f = archive.by_index(idx)?;
                 let mut buf = Vec::with_capacity(limit.min(64 * 1024));
                 let mut handle = f.take(limit as u64);
                 handle.read_to_end(&mut buf)?;
@@ -232,10 +255,13 @@ impl Source {
         f: impl FnOnce(&mut dyn Read) -> Result<R>,
     ) -> Result<R> {
         match self {
-            Source::Zip { archive, .. } => {
-                let mut zf = archive
-                    .by_name(entry_path)
-                    .map_err(|e| anyhow!("entry {entry_path}: {e}"))?;
+            Source::Zip {
+                archive,
+                name_index,
+                ..
+            } => {
+                let idx = Self::zip_index(name_index, entry_path)?;
+                let mut zf = archive.by_index(idx)?;
                 f(&mut zf)
             }
             Source::Dir { root } => {
@@ -250,10 +276,13 @@ impl Source {
     /// Lets stored (uncompressed) entries be range-read directly.
     pub fn entry_layout(&mut self, entry_path: &str) -> Result<(Compression, u64, u64)> {
         match self {
-            Source::Zip { archive, .. } => {
-                let f = archive
-                    .by_name(entry_path)
-                    .map_err(|e| anyhow!("entry {entry_path}: {e}"))?;
+            Source::Zip {
+                archive,
+                name_index,
+                ..
+            } => {
+                let idx = Self::zip_index(name_index, entry_path)?;
+                let f = archive.by_index(idx)?;
                 let comp = match (f.compression(), f.data_start()) {
                     (zip::CompressionMethod::Stored, Some(ds)) => {
                         return Ok((Compression::Stored, ds, f.size()));

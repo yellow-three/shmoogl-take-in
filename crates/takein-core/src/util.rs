@@ -5,6 +5,11 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use regex::Regex;
 use std::sync::OnceLock;
 
+/// Strip a UTF-8 BOM if present — defensive, some tooling writes them.
+pub fn strip_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
+}
+
 /// Parse an ISO-8601 / RFC-3339 timestamp to Unix seconds.
 pub fn parse_iso(s: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(s)
@@ -167,9 +172,12 @@ pub fn ym_of(ts: i64) -> String {
     dt.format("%Y-%m").to_string()
 }
 
-/// EXIF "YYYY:MM:DD HH:MM:SS" → Unix seconds (treated as local/naive → UTC).
+/// EXIF datetimes: raw tags use "YYYY:MM:DD HH:MM:SS" but kamadak-exif's
+/// display form uses dashes — accept both. Treated as naive → UTC.
 pub fn parse_exif_datetime(s: &str) -> Option<i64> {
-    NaiveDateTime::parse_from_str(s.trim(), "%Y:%m:%d %H:%M:%S")
+    let s = s.trim().trim_matches('"');
+    NaiveDateTime::parse_from_str(s, "%Y:%m:%d %H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S"))
         .ok()
         .map(|n| n.and_utc().timestamp())
 }

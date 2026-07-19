@@ -320,7 +320,7 @@ pub fn parse(
             let mut guard = src.lock().unwrap();
             guard.read_all(path)?
         };
-        let text = String::from_utf8_lossy(&bytes);
+        let text = String::from_utf8_lossy(crate::util::strip_bom(&bytes));
         let events = parse_events(&text);
 
         // Recurrence overrides: UID+RECURRENCE-ID replaces that instance.

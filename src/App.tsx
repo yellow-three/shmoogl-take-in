@@ -13,6 +13,7 @@ import {
   IconPhotos,
   IconRefresh,
 } from "./icons";
+import { AboutModal } from "./components/About";
 import { EmptyState } from "./components/EmptyState";
 import { IngestScreen } from "./components/IngestScreen";
 import { Spinner } from "./components/ui";
@@ -42,6 +43,7 @@ export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [tab, setTab] = useState<TabKey>("dashboard");
   const [error, setError] = useState<string | null>(null);
+  const [showAbout, setShowAbout] = useState(false);
 
   const refresh = useCallback(() => {
     getState().then(setState).catch((e) => setError(String(e)));
@@ -94,7 +96,11 @@ export default function App() {
     <div className="h-full flex">
       {/* Sidebar */}
       <nav className="w-52 shrink-0 flex flex-col bg-parchment-deep/60 border-r border-line/70">
-        <div className="px-4 pt-5 pb-4 flex items-center gap-2.5">
+        <button
+          className="px-4 pt-5 pb-4 flex items-center gap-2.5 text-left"
+          onClick={() => setShowAbout(true)}
+          title="About Shmoogl Take-In"
+        >
           <div className="w-8 h-8 rounded-xl bg-clay text-white flex items-center justify-center font-bold text-sm shadow-card">
             S
           </div>
@@ -102,7 +108,7 @@ export default function App() {
             <div className="font-semibold text-[13.5px]">Shmoogl Take-In</div>
             <div className="text-[11px] text-ink-faint">your data, back home</div>
           </div>
-        </div>
+        </button>
         <div className="flex-1 px-2.5 space-y-0.5 overflow-y-auto">
           {TABS.map((t) => {
             const Icon = t.icon;
@@ -163,6 +169,7 @@ export default function App() {
           {tab === "export" && <ExportTab />}
         </div>
       </main>
+      {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
     </div>
   );
 }

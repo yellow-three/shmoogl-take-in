@@ -121,7 +121,7 @@ fn stem_of(leaf: &str) -> &str {
 }
 
 fn parse_sidecar_json(bytes: &[u8]) -> Option<SidecarData> {
-    let v: Value = serde_json::from_slice(bytes).ok()?;
+    let v: Value = serde_json::from_slice(util::strip_bom(bytes)).ok()?;
     let obj = v.as_object()?;
     // Album metadata files have title+date/access but no photoTakenTime.
     let taken = obj
@@ -175,7 +175,7 @@ fn parse_sidecar_json(bytes: &[u8]) -> Option<SidecarData> {
 
 /// Album metadata json: {title, description, access, date}.
 fn parse_album_meta(bytes: &[u8]) -> Option<String> {
-    let v: Value = serde_json::from_slice(bytes).ok()?;
+    let v: Value = serde_json::from_slice(util::strip_bom(bytes)).ok()?;
     let obj = v.as_object()?;
     if obj.contains_key("photoTakenTime") {
         return None;

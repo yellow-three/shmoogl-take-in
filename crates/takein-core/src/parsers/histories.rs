@@ -35,7 +35,9 @@ fn files_under(
 fn read_file(pool: &SourcePool, archive_id: i64, path: &str) -> Option<Vec<u8>> {
     let src = pool.get(archive_id).ok()?;
     let mut guard = src.lock().unwrap();
-    guard.read_all(path).ok()
+    let bytes = guard.read_all(path).ok()?;
+    // Text formats throughout — a stray BOM must not break serde/scraper.
+    Some(util::strip_bom(&bytes).to_vec())
 }
 
 struct HistWriter<'a> {

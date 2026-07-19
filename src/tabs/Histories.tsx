@@ -8,19 +8,24 @@ import { IconHistories, IconSearch } from "../icons";
 const PAGE = 300;
 
 const CATEGORY_LABEL: Record<string, string> = {
-  search: "Search & activity",
   youtube_watch: "YouTube — watched",
   youtube_search: "YouTube — searches",
+  youtube_subscriptions: "YouTube — subscriptions",
   chrome: "Chrome history",
   chrome_bookmarks: "Chrome bookmarks",
+  chrome_reading_list: "Chrome reading list",
   purchase: "Purchases",
   voice: "Google Voice",
   tasks: "Tasks",
   chat: "Google Chat",
-  play_store: "Play Store",
-  maps_activity: "Maps activity",
-  discover: "Discover",
 };
+
+function categoryLabel(cat: string): string {
+  if (CATEGORY_LABEL[cat]) return CATEGORY_LABEL[cat];
+  // "activity:Search" → "Search", "activity:Google Play Store" → "Google Play Store"
+  if (cat.startsWith("activity:")) return cat.slice("activity:".length);
+  return cat;
+}
 
 export function HistoriesTab() {
   const [cats, setCats] = useState<HistoryCategory[] | null>(null);
@@ -72,7 +77,7 @@ export function HistoriesTab() {
           >
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-[13px] font-medium truncate">
-                {CATEGORY_LABEL[c.category] ?? c.category}
+                {categoryLabel(c.category)}
               </span>
               <span className="text-[11px] text-ink-faint tabular-nums">
                 {c.count.toLocaleString()}
