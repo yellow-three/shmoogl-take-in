@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/takein-core", "crates/takein-cli", "src-tauri"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# Fast-ish dev builds but with enough optimization that zip/image work is usable.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

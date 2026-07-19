@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+/*
+ * Shmoogl Take-In design tokens.
+ * Warm, calm, spacious — a gallery for your digital life, not a database admin tool.
+ */
+@theme {
+  --color-parchment: #faf6f0;
+  --color-parchment-deep: #f3ecdf;
+  --color-ink: #3d3428;
+  --color-ink-soft: #6f6353;
+  --color-ink-faint: #a2937e;
+  --color-clay: #c2703e;
+  --color-clay-deep: #a55a2e;
+  --color-clay-soft: #f4e3d5;
+  --color-sage: #7d9270;
+  --color-sage-soft: #e9efe4;
+  --color-sky-soft: #e3ecf2;
+  --color-card: #fffdf9;
+  --color-line: #e7ddcc;
+
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+
+  --shadow-card: 0 1px 2px rgb(61 52 40 / 0.05), 0 4px 16px rgb(61 52 40 / 0.06);
+  --shadow-lift: 0 2px 4px rgb(61 52 40 / 0.08), 0 10px 32px rgb(61 52 40 / 0.12);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-body);
+  background: var(--color-parchment);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+.selectable {
+  user-select: text;
+  cursor: auto;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d9cdb8;
+  border-radius: 5px;
+  border: 2px solid var(--color-parchment);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #c4b598;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.fade-up {
+  animation: fade-up 0.35s ease both;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -400px 0;
+  }
+  100% {
+    background-position: 400px 0;
+  }
+}
+.shimmer {
+  background: linear-gradient(90deg, #f0e9dc 25%, #f7f2e8 50%, #f0e9dc 75%);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s infinite linear;
+}

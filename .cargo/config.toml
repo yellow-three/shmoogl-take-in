@@ -1,0 +1,14 @@
+# Portable MSVC toolchain (no Visual Studio install required).
+# Uses LLVM's lld-link/clang-cl with Windows SDK + MSVC CRT fetched by xwin.
+# See docs/DEV-SETUP.md for how this was assembled.
+
+[target.x86_64-pc-windows-msvc]
+linker = "C:\\dev\\toolchain\\clang+llvm-22.1.8-x86_64-pc-windows-msvc\\bin\\lld-link.exe"
+
+[env]
+CC = "C:\\dev\\toolchain\\clang+llvm-22.1.8-x86_64-pc-windows-msvc\\bin\\clang-cl.exe"
+CXX = "C:\\dev\\toolchain\\clang+llvm-22.1.8-x86_64-pc-windows-msvc\\bin\\clang-cl.exe"
+AR = "C:\\dev\\toolchain\\clang+llvm-22.1.8-x86_64-pc-windows-msvc\\bin\\llvm-lib.exe"
+RC = "C:\\dev\\toolchain\\clang+llvm-22.1.8-x86_64-pc-windows-msvc\\bin\\llvm-rc.exe"
+INCLUDE = "C:\\dev\\winsdk\\crt\\include;C:\\dev\\winsdk\\sdk\\include\\10.0.26100\\ucrt;C:\\dev\\winsdk\\sdk\\include\\10.0.26100\\um;C:\\dev\\winsdk\\sdk\\include\\10.0.26100\\shared;C:\\dev\\winsdk\\sdk\\include\\10.0.26100\\winrt;C:\\dev\\winsdk\\sdk\\include\\10.0.26100\\cppwinrt"
+LIB = "C:\\dev\\winsdk\\crt\\lib\\x64;C:\\dev\\winsdk\\sdk\\lib\\10.0.26100\\um\\x64;C:\\dev\\winsdk\\sdk\\lib\\10.0.26100\\ucrt\\x64"
