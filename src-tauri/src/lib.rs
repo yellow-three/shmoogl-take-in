@@ -357,6 +357,21 @@ fn export_start(
 }
 
 #[tauri::command]
+fn save_attachment(
+    state: State<'_, AppState>,
+    message_id: i64,
+    index: usize,
+    dest_path: String,
+) -> Result<(), String> {
+    let pool = state.pool()?;
+    let conn = state.conn()?;
+    let (_, _, bytes) =
+        query::mail_attachment(&conn, &pool, message_id, index).map_err(err_str)?;
+    std::fs::write(&dest_path, bytes).map_err(err_str)?;
+    Ok(())
+}
+
+#[tauri::command]
 fn export_last_report(
     state: State<'_, AppState>,
 ) -> Result<Option<export::ExportReport>, String> {
@@ -516,6 +531,39 @@ fn handle_takein(
                     ));
                 }
                 Ok(http_response(200, &mime, bytes, &[("Accept-Ranges", "bytes".into())]))
+            }
+            "mail-att" => {
+                let index: usize = query
+                    .get("i")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let (name, mime, bytes) = query::mail_attachment(&conn, &pool, id, index)?;
+                // In-memory range support so <video>/<audio> previews can seek.
+                if let Some((start, end)) = parse_range(request.headers(), bytes.len() as u64) {
+                    let total = bytes.len() as u64;
+                    let slice = bytes[start as usize..=(end as usize)].to_vec();
+                    return Ok(http_response(
+                        206,
+                        &mime,
+                        slice,
+                        &[
+                            ("Accept-Ranges", "bytes".into()),
+                            ("Content-Range", format!("bytes {start}-{end}/{total}")),
+                        ],
+                    ));
+                }
+                Ok(http_response(
+                    200,
+                    &mime,
+                    bytes,
+                    &[
+                        ("Accept-Ranges", "bytes".into()),
+                        (
+                            "Content-Disposition",
+                            format!("inline; filename=\"{}\"", name.replace('"', "")),
+                        ),
+                    ],
+                ))
             }
             "contact-photo" => {
                 match query::contact_photo(&conn, id)? {
@@ -679,6 +727,7 @@ pub fn run() {
             keep_notes,
             history_categories,
             history_page,
+            save_attachment,
             export_start,
             export_last_report,
         ])

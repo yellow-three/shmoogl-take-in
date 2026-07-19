@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { mailLabels, mailList, mailMessage } from "../ipc";
+import { save } from "@tauri-apps/plugin-dialog";
+import { mailAttachmentUrl, mailLabels, mailList, mailMessage, saveAttachment } from "../ipc";
 import type { LabelInfo, MailFull, MailRow } from "../types";
 import { EmptyTab, Spinner, fmtBytes, fmtDateTime } from "../components/ui";
-import { IconAttachment, IconChevronRight, IconMail } from "../icons";
+import { IconAttachment, IconChevronRight, IconClose, IconExport, IconMail } from "../icons";
 
 const PAGE = 200;
 
@@ -320,13 +321,42 @@ function MessageList(props: {
   );
 }
 
+function previewable(mime: string): boolean {
+  return (
+    mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/")
+  );
+}
+
+async function saveAttachmentAs(
+  messageId: number,
+  index: number,
+  suggestedName: string,
+): Promise<void> {
+  const dest = await save({ defaultPath: suggestedName || "attachment" });
+  if (typeof dest === "string") {
+    await saveAttachment(messageId, index, dest);
+  }
+}
+
 function Reader(props: { id: number }) {
   const [msg, setMsg] = useState<MailFull | null>(null);
+  const [preview, setPreview] = useState<number | null>(null);
 
   useEffect(() => {
     setMsg(null);
+    setPreview(null);
     mailMessage(props.id).then(setMsg);
   }, [props.id]);
+
+  // Non-previewable types go straight to the save dialog.
+  useEffect(() => {
+    if (preview === null || !msg) return;
+    const a = msg.attachments[preview];
+    if (a && !previewable(a.mime)) {
+      setPreview(null);
+      void saveAttachmentAs(props.id, preview, a.name);
+    }
+  }, [preview, msg, props.id]);
 
   const doc = useMemo(() => {
     if (!msg) return null;
@@ -371,16 +401,18 @@ function Reader(props: { id: number }) {
             </div>
           )}
           {msg.attachments.length > 0 && (
-            <div className="mb-4 space-y-1">
+            <div className="mb-4">
               {msg.attachments.map((a, i) => (
-                <div
+                <button
                   key={i}
-                  className="inline-flex items-center gap-2 text-[12.5px] bg-parchment-deep rounded-lg px-3 py-1.5 mr-2"
+                  onClick={() => setPreview(i)}
+                  title={previewable(a.mime) ? "Click to view" : "Click to save"}
+                  className="inline-flex items-center gap-2 text-[12.5px] bg-parchment-deep hover:bg-line rounded-lg px-3 py-1.5 mr-2 mb-1.5 transition-colors cursor-pointer"
                 >
                   <IconAttachment size={13} className="text-ink-faint" />
                   {a.name || "attachment"}{" "}
                   <span className="text-ink-faint">({fmtBytes(a.sizeBytes)})</span>
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -400,8 +432,86 @@ function Reader(props: { id: number }) {
               </pre>
             )}
           </div>
+          {preview !== null && msg.attachments[preview] && (
+            <AttachmentPreview
+              messageId={props.id}
+              index={preview}
+              name={msg.attachments[preview].name}
+              mime={msg.attachments[preview].mime}
+              onNav={(delta) => {
+                // Step to the next/previous previewable attachment.
+                let j = preview + delta;
+                while (j >= 0 && j < msg.attachments.length) {
+                  if (previewable(msg.attachments[j].mime)) {
+                    setPreview(j);
+                    return;
+                  }
+                  j += delta;
+                }
+              }}
+              onClose={() => setPreview(null)}
+            />
+          )}
         </div>
       )}
+    </div>
+  );
+}
+
+function AttachmentPreview(props: {
+  messageId: number;
+  index: number;
+  name: string;
+  mime: string;
+  onNav: (delta: number) => void;
+  onClose: () => void;
+}) {
+  const url = mailAttachmentUrl(props.messageId, props.index);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") props.onClose();
+      if (e.key === "ArrowLeft") props.onNav(-1);
+      if (e.key === "ArrowRight") props.onNav(1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-ink/90 flex flex-col items-center justify-center p-8"
+      onClick={props.onClose}
+    >
+      <div className="absolute top-4 left-4 right-4 flex items-center gap-3 text-white/80 z-10">
+        <span className="text-[13px] truncate">{props.name}</span>
+        <div className="flex-1" />
+        <button
+          className="inline-flex items-center gap-1.5 text-[13px] hover:text-white bg-white/10 rounded-lg px-3 py-1.5"
+          onClick={(e) => {
+            e.stopPropagation();
+            void saveAttachmentAs(props.messageId, props.index, props.name);
+          }}
+        >
+          <IconExport size={14} />
+          Save…
+        </button>
+        <button className="hover:text-white p-1" onClick={props.onClose}>
+          <IconClose size={20} />
+        </button>
+      </div>
+      <div
+        className="max-w-full max-h-full flex items-center justify-center"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {props.mime.startsWith("image/") ? (
+          <img src={url} className="max-h-[85vh] max-w-full object-contain" alt={props.name} />
+        ) : props.mime.startsWith("video/") ? (
+          <video src={url} controls autoPlay className="max-h-[85vh] max-w-full" />
+        ) : (
+          <audio src={url} controls className="w-96" />
+        )}
+      </div>
     </div>
   );
 }

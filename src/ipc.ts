@@ -86,5 +86,9 @@ export const thumbUrl = (id: number, size = 256) =>
   `http://takein.localhost/thumb/${id}?size=${size}`;
 export const attachmentUrl = (fileId: number) =>
   `http://takein.localhost/file/${fileId}`;
+export const mailAttachmentUrl = (messageId: number, index: number) =>
+  `http://takein.localhost/mail-att/${messageId}?i=${index}`;
+export const saveAttachment = (messageId: number, index: number, destPath: string) =>
+  invoke<void>("save_attachment", { messageId, index, destPath });
 export const contactPhotoUrl = (contactId: number) =>
   `http://takein.localhost/contact-photo/${contactId}`;

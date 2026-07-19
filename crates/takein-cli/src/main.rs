@@ -189,6 +189,31 @@ fn run() -> Result<()> {
             let Some(table) = args.positional.get(1) else { usage() };
             sample_table(&db_path, table, n_of(&args, 10))?;
         }
+        "attachment" => {
+            let conn = db::open(PathBuf::from(&db_path).as_path())?;
+            let pool = ingest::pool_from_db(&conn)?;
+            // Find the message by subject substring or explicit --id.
+            let id: i64 = match args.flags.get("id") {
+                Some(s) => s.parse()?,
+                None => {
+                    let subj = args.flags.get("subject").cloned().unwrap_or_default();
+                    conn.query_row(
+                        "SELECT id FROM mail_messages WHERE subject LIKE '%' || ?1 || '%' LIMIT 1",
+                        [&subj],
+                        |r| r.get(0),
+                    )?
+                }
+            };
+            let index: usize = args.flags.get("i").and_then(|s| s.parse().ok()).unwrap_or(0);
+            let (name, mime, bytes) = query::mail_attachment(&conn, &pool, id, index)?;
+            let out = args
+                .flags
+                .get("out")
+                .cloned()
+                .unwrap_or_else(|| takein_core::util::safe_filename(&name));
+            std::fs::write(&out, &bytes)?;
+            println!("message #{id} attachment {index}: {name} ({mime}, {} bytes) -> {out}", bytes.len());
+        }
         _ => usage(),
     }
     Ok(())

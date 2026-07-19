@@ -407,6 +407,37 @@ pub fn mail_message(conn: &Connection, pool: &SourcePool, id: i64) -> Result<Mai
     })
 }
 
+/// Extract one attachment's (name, mime, bytes) from a message, using the
+/// same enumeration order as `mail_message`'s attachment list.
+pub fn mail_attachment(
+    conn: &Connection,
+    pool: &SourcePool,
+    message_id: i64,
+    index: usize,
+) -> Result<(String, String, Vec<u8>)> {
+    use mail_parser::MimeHeaders as _;
+    let raw = read_message_bytes(conn, pool, message_id)?;
+    let parsed = mail_parser::MessageParser::default()
+        .parse(&raw)
+        .ok_or_else(|| anyhow::anyhow!("message {message_id} failed to parse"))?;
+    let att = parsed
+        .attachments()
+        .nth(index)
+        .ok_or_else(|| anyhow::anyhow!("message {message_id} has no attachment #{index}"))?;
+    let name = att.attachment_name().unwrap_or("attachment").to_string();
+    let mime = att
+        .content_type()
+        .map(|ct| {
+            format!(
+                "{}/{}",
+                ct.ctype(),
+                ct.subtype().unwrap_or("octet-stream")
+            )
+        })
+        .unwrap_or_else(|| crate::source::mime_for(&name).to_string());
+    Ok((name, mime, att.contents().to_vec()))
+}
+
 /// Strip scripts and remote-loading vectors; the reader iframe is also fully
 /// sandboxed, this is defense in depth.
 fn sanitize_html(html: &str) -> String {
