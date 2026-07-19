@@ -85,20 +85,38 @@ pub fn decode_rfc2047(input: &str) -> String {
     if !input.contains("=?") {
         return input.to_string();
     }
+    // Adjacent same-charset encoded-words must be byte-concatenated BEFORE
+    // charset decoding — producers split multibyte characters across the
+    // 75-char encoded-word boundary.
     let mut out = String::new();
     let mut last = 0usize;
     let mut prev_was_encoded_end: Option<usize> = None;
+    let mut pending: Vec<u8> = Vec::new();
+    let mut pending_charset = String::new();
+    let flush = |pending: &mut Vec<u8>, charset: &str, out: &mut String| {
+        if pending.is_empty() {
+            return;
+        }
+        let enc = encoding_rs::Encoding::for_label(charset.as_bytes())
+            .unwrap_or(encoding_rs::UTF_8);
+        let (text, _, _) = enc.decode(pending);
+        out.push_str(&text);
+        pending.clear();
+    };
     for cap in re.captures_iter(input) {
         let m = cap.get(0).unwrap();
         let between = &input[last..m.start()];
-        // Whitespace between two encoded words is dropped per RFC 2047.
-        let keep_between = match prev_was_encoded_end {
-            Some(_) if between.chars().all(char::is_whitespace) => "",
-            _ => between,
-        };
-        out.push_str(keep_between);
+        // Whitespace between two encoded words is dropped per RFC 2047;
+        // anything else is literal text and breaks the accumulation run.
+        let dropped = prev_was_encoded_end.is_some()
+            && !between.is_empty()
+            && between.chars().all(char::is_whitespace);
+        if !between.is_empty() && !dropped {
+            flush(&mut pending, &pending_charset, &mut out);
+            out.push_str(between);
+        }
         let charset = cap[1].to_ascii_lowercase();
-        let charset = charset.split('*').next().unwrap_or("utf-8");
+        let charset = charset.split('*').next().unwrap_or("utf-8").to_string();
         let kind = cap[2].to_ascii_lowercase();
         let payload = &cap[3];
         let bytes: Vec<u8> = if kind == "b" {
@@ -112,13 +130,15 @@ pub fn decode_rfc2047(input: &str) -> String {
             quoted_printable::decode(replaced.as_bytes(), quoted_printable::ParseMode::Robust)
                 .unwrap_or_else(|_| payload.as_bytes().to_vec())
         };
-        let enc = encoding_rs::Encoding::for_label(charset.as_bytes())
-            .unwrap_or(encoding_rs::UTF_8);
-        let (text, _, _) = enc.decode(&bytes);
-        out.push_str(&text);
+        if charset != pending_charset {
+            flush(&mut pending, &pending_charset, &mut out);
+            pending_charset = charset;
+        }
+        pending.extend_from_slice(&bytes);
         last = m.end();
         prev_was_encoded_end = Some(m.end());
     }
+    flush(&mut pending, &pending_charset, &mut out);
     out.push_str(&input[last..]);
     out
 }

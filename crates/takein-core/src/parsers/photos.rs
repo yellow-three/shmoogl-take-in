@@ -422,19 +422,24 @@ pub fn parse(
         }
         let stem = stem_of(&media[i].leaf).to_string();
         let ext = media[i].leaf.rsplit('.').next().unwrap_or("").to_string();
-        // known suffix fast-path, then generic "-word" fallback
-        let candidates: Vec<String> = if let Some(base) = stem.strip_suffix("-edited") {
-            vec![base.to_string()]
-        } else if let Some(pos) = stem.rfind('-') {
-            let suffix = &stem[pos + 1..];
-            if !suffix.is_empty() && suffix.len() <= 16 && !suffix.chars().any(|c| c.is_ascii_digit())
-            {
-                vec![stem[..pos].to_string()]
-            } else {
-                vec![]
+        // Only suffixes Google Photos actually emits (localized "-edited").
+        // A generic "-word" rule would steal unrelated photos' metadata
+        // whenever their own sidecar is missing.
+        const EDITED_SUFFIXES: &[&str] = &[
+            "edited", "bearbeitet", "modifié", "modifie", "editado", "modificato",
+            "bewerkt", "redigerad", "redigeret", "muokattu", "upravené", "upraveno",
+            "edytowane", "編集済み", "编辑", "편집됨", "düzenlendi",
+        ];
+        let candidates: Vec<String> = match stem.rfind('-') {
+            Some(pos) => {
+                let suffix = stem[pos + 1..].to_lowercase();
+                if EDITED_SUFFIXES.contains(&suffix.as_str()) {
+                    vec![stem[..pos].to_string()]
+                } else {
+                    vec![]
+                }
             }
-        } else {
-            vec![]
+            None => vec![],
         };
         for base in candidates {
             let key = (media[i].folder.clone(), format!("{base}.{ext}"));

@@ -30,8 +30,15 @@ impl AppState {
     }
 
     /// Source pool, rebuilt from the index on first use after launch.
+    /// Never built (or cached) mid-ingest — archive ids are being rewritten.
     fn pool(&self) -> Result<Arc<SourcePool>, String> {
-        let mut guard = self.pool.lock().unwrap();
+        if self.ingesting.load(Ordering::SeqCst) {
+            return Err("The index is being rebuilt — try again in a moment".into());
+        }
+        let mut guard = self
+            .pool
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(p) = guard.as_ref() {
             return Ok(p.clone());
         }
@@ -133,7 +140,7 @@ fn start_ingest(
         return Err("An ingest is already running".into());
     }
     // Invalidate the pool: the index is about to be rebuilt.
-    *state.pool.lock().unwrap() = None;
+    *state.pool.lock().unwrap_or_else(|p| p.into_inner()) = None;
 
     let cfg = ingest::IngestConfig {
         db_path: state.paths.db_path.clone(),
@@ -158,6 +165,15 @@ fn start_ingest(
         let result = ingest::run_ingest(&cfg, &rep);
         drop(rep);
         let _ = forwarder.join();
+        // Invalidate any pool snapshot taken from the mid-rebuild DB before
+        // viewers are told to reload.
+        {
+            let state = app.state::<AppState>();
+            *state
+                .pool
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
         ingesting.store(false, Ordering::SeqCst);
         match result {
             Ok(()) => {
@@ -370,12 +386,24 @@ fn parse_range(headers: &tauri::http::HeaderMap, total: u64) -> Option<(u64, u64
     let v = headers.get("range")?.to_str().ok()?;
     let v = v.strip_prefix("bytes=")?;
     let (start, end) = v.split_once('-')?;
+    if total == 0 {
+        return None;
+    }
+    // Suffix form "bytes=-N": the last N bytes.
+    if start.is_empty() {
+        let n: u64 = end.parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(n);
+        return Some((start, total - 1));
+    }
     let start: u64 = start.parse().ok()?;
     let end: u64 = if end.is_empty() {
         // Cap open-ended ranges so video seeks stay snappy.
-        (start + 4 * 1024 * 1024 - 1).min(total.saturating_sub(1))
+        (start + 4 * 1024 * 1024 - 1).min(total - 1)
     } else {
-        end.parse().ok().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1))
+        end.parse().ok().unwrap_or(total - 1).min(total - 1)
     };
     if start > end || start >= total {
         return None;
@@ -441,43 +469,36 @@ fn handle_takein(
                 if !is_video {
                     let src = pool.get(archive_id)?;
                     let bytes = {
-                        let mut guard = src.lock().unwrap();
+                        let mut guard = src.lock().unwrap_or_else(|p| p.into_inner());
                         guard.read_all(&entry_path)?
                     };
                     return Ok(http_response(200, &mime, bytes, &[("Accept-Ranges", "bytes".into())]));
                 }
                 // Video: serve ranges from a seekable source (spool deflated entries once).
                 let seekable = seekable_path_for(state, &pool, &conn, archive_id, &entry_path)?;
-                let range = parse_range(request.headers(), total);
-                match range {
-                    Some((start, end)) => {
-                        let len = end - start + 1;
-                        let bytes = takein_core::source::read_file_range(
-                            &seekable.0,
-                            seekable.1 + start,
-                            len,
-                        )?;
-                        Ok(http_response(
-                            206,
-                            &mime,
-                            bytes,
-                            &[
-                                ("Accept-Ranges", "bytes".into()),
-                                ("Content-Range", format!("bytes {start}-{end}/{total}")),
-                            ],
-                        ))
-                    }
-                    None => {
-                        let bytes = takein_core::source::read_file_range(&seekable.0, seekable.1, total)?;
-                        Ok(http_response(200, &mime, bytes, &[("Accept-Ranges", "bytes".into())]))
-                    }
-                }
+                // No/invalid Range header: never materialize a whole video in
+                // memory — answer 206 with the first chunk; players follow up
+                // with real ranges.
+                let (start, end) = parse_range(request.headers(), total)
+                    .unwrap_or((0, (4 * 1024 * 1024 - 1).min(total.saturating_sub(1))));
+                let len = end - start + 1;
+                let bytes =
+                    takein_core::source::read_file_range(&seekable.0, seekable.1 + start, len)?;
+                Ok(http_response(
+                    206,
+                    &mime,
+                    bytes,
+                    &[
+                        ("Accept-Ranges", "bytes".into()),
+                        ("Content-Range", format!("bytes {start}-{end}/{total}")),
+                    ],
+                ))
             }
             "file" => {
                 let (archive_id, entry_path, mime, _size) = query::file_source(&conn, id)?;
                 let src = pool.get(archive_id)?;
                 let bytes = {
-                    let mut guard = src.lock().unwrap();
+                    let mut guard = src.lock().unwrap_or_else(|p| p.into_inner());
                     guard.read_all(&entry_path)?
                 };
                 // Simple in-memory range support (audio elements ask for it).
@@ -532,24 +553,75 @@ fn seekable_path_for(
     }
     let src = pool.get(archive_id)?;
     let (compression, data_start, _) = {
-        let mut guard = src.lock().unwrap();
+        let mut guard = src.lock().unwrap_or_else(|p| p.into_inner());
         guard.entry_layout(entry_path)?
     };
     if compression == takein_core::source::Compression::Stored {
         return Ok((PathBuf::from(archive_path), data_start));
     }
-    // Deflated: spool once.
+    // Deflated: spool once — streamed to a temp file (O(buffer) memory, not
+    // O(video)), renamed into place so a partial spool is never trusted, and
+    // validated by size so a crash mid-spool self-heals on the next request.
+    let (_, _, expected_size) = {
+        let mut guard = src.lock().unwrap_or_else(|p| p.into_inner());
+        guard.entry_layout(entry_path)?
+    };
     let key = blake3::hash(format!("{archive_id}|{entry_path}").as_bytes()).to_hex();
     let spool = state.paths.cache_dir.join("media").join(format!("{key}.bin"));
-    if !spool.exists() {
+    let valid = spool
+        .metadata()
+        .map(|m| m.len() == expected_size)
+        .unwrap_or(false);
+    if !valid {
         std::fs::create_dir_all(spool.parent().unwrap())?;
-        let bytes = {
-            let mut guard = src.lock().unwrap();
-            guard.read_all(entry_path)?
-        };
-        std::fs::write(&spool, &bytes)?;
+        let tmp = spool.with_extension(format!("tmp-{}", std::process::id()));
+        {
+            let mut guard = src.lock().unwrap_or_else(|p| p.into_inner());
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+            guard.with_stream(entry_path, |r| {
+                std::io::copy(r, &mut out)?;
+                Ok(())
+            })?;
+            use std::io::Write as _;
+            out.flush()?;
+        }
+        // Lost race with a concurrent spool of the same entry: theirs won.
+        if std::fs::rename(&tmp, &spool).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            if !spool.exists() {
+                anyhow::bail!("spool failed for {entry_path}");
+            }
+        }
     }
     Ok((spool, 0))
+}
+
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+/// Fixed pool serving takein:// requests — a fast-scrolled photo grid fires
+/// hundreds of thumb requests; without a bound each became its own OS thread
+/// and its own full-size image decode in flight.
+fn media_workers() -> &'static crossbeam_channel::Sender<Job> {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<crossbeam_channel::Sender<Job>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<Job>();
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().min(6))
+            .unwrap_or(4);
+        for i in 0..workers {
+            let rx = rx.clone();
+            std::thread::Builder::new()
+                .name(format!("takein-media-{i}"))
+                .spawn(move || {
+                    for job in rx {
+                        job();
+                    }
+                })
+                .expect("spawn media worker");
+        }
+        tx
+    })
 }
 
 pub fn run() {
@@ -577,11 +649,18 @@ pub fn run() {
         })
         .register_asynchronous_uri_scheme_protocol("takein", move |ctx, request, responder| {
             let app = ctx.app_handle().clone();
-            std::thread::spawn(move || {
+            let _ = media_workers().send(Box::new(move || {
                 let state = app.state::<AppState>();
-                let resp = handle_takein(&state, &request);
+                // A panic (e.g. on a corrupt zip entry) must still answer the
+                // request and must not poison anything shared.
+                let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_takein(&state, &request)
+                }))
+                .unwrap_or_else(|_| {
+                    http_response(500, "text/plain", b"internal error".to_vec(), &[])
+                });
                 responder.respond(resp);
-            });
+            }));
         })
         .invoke_handler(tauri::generate_handler![
             get_state,

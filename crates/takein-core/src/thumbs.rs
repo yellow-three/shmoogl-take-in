@@ -51,7 +51,7 @@ impl Thumbnailer {
         } else {
             let src = pool.get(archive_id)?;
             let bytes = {
-                let mut guard = src.lock().unwrap();
+                let mut guard = src.lock().unwrap_or_else(|p| p.into_inner());
                 guard.read_all(&entry_path)?
             };
             make_thumb(&bytes, size)?

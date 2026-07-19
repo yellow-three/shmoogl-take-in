@@ -27,14 +27,20 @@ pub fn export(ctx: &ExportCtx) -> Result<Section> {
     }
     std::fs::create_dir_all(&root)?;
 
+    let mut names = super::UniqueNames::default();
     for (archive_id, entry_path) in &files {
         let leaf = entry_path.rsplit('/').next().unwrap_or(entry_path);
         let src = ctx.pool.get(*archive_id)?;
         let bytes = {
-            let mut guard = src.lock().unwrap();
+            let mut guard = src.lock().unwrap_or_else(|p| p.into_inner());
             guard.read_all(entry_path)?
         };
-        std::fs::write(root.join(crate::util::safe_filename(leaf)), bytes)?;
+        let safe = crate::util::safe_filename(leaf);
+        let (stem, ext) = match safe.rsplit_once('.') {
+            Some((s, e)) => (s.to_string(), format!(".{e}")),
+            None => (safe, String::new()),
+        };
+        std::fs::write(root.join(names.claim(&stem, &ext)), bytes)?;
         section.written += 1;
     }
     ctx.rep.send("export", "Calendar", 1, 1, "Calendar done");

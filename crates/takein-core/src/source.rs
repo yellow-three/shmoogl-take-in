@@ -211,7 +211,10 @@ impl Source {
             } => {
                 let idx = Self::zip_index(name_index, entry_path)?;
                 let mut f = archive.by_index(idx)?;
-                let mut buf = Vec::with_capacity(f.size() as usize);
+                // The declared size comes from the (untrusted) central
+                // directory — never pre-allocate more than a sane bound.
+                let mut buf =
+                    Vec::with_capacity((f.size() as usize).min(16 * 1024 * 1024));
                 f.read_to_end(&mut buf)?;
                 Ok(buf)
             }
@@ -311,6 +314,12 @@ fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<EntryMeta>) -> Result<()> {
     for e in rd.flatten() {
         let p = e.path();
         let Ok(md) = e.metadata() else { continue };
+        // Symlinks could point outside the corpus — never index or follow.
+        if let Ok(ft) = e.file_type() {
+            if ft.is_symlink() {
+                continue;
+            }
+        }
         let rel = p
             .strip_prefix(root)
             .unwrap_or(&p)
@@ -355,20 +364,27 @@ impl SourcePool {
     }
 
     pub fn get(&self, archive_id: i64) -> Result<Arc<Mutex<Source>>> {
-        if let Some(s) = self.sources.lock().unwrap().get(&archive_id) {
+        // Poison-tolerant: a panic in one reader must not take the whole
+        // archive offline for every later request.
+        if let Some(s) = self
+            .sources
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&archive_id)
+        {
             return Ok(s.clone());
         }
         let (path, kind) = self
             .info
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .get(&archive_id)
             .cloned()
             .ok_or_else(|| anyhow!("unknown archive id {archive_id}"))?;
         let src = Arc::new(Mutex::new(Source::open(&path, kind)?));
         self.sources
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .insert(archive_id, src.clone());
         Ok(src)
     }

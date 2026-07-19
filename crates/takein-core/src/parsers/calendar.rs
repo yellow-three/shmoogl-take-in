@@ -131,6 +131,53 @@ fn parse_events(text: &str) -> Vec<VEvent> {
     events
 }
 
+fn days_in_month(y: i32, m: u32) -> u32 {
+    for d in (28..=31).rev() {
+        if NaiveDate::from_ymd_opt(y, m, d).is_some() {
+            return d;
+        }
+    }
+    28
+}
+
+/// Day-of-month supporting negative offsets (-1 = last day).
+fn monthday(y: i32, m: u32, md: i32) -> Option<NaiveDate> {
+    if md > 0 {
+        NaiveDate::from_ymd_opt(y, m, md as u32)
+    } else if md < 0 {
+        let last = days_in_month(y, m) as i32;
+        let day = last + 1 + md; // md = -1 → last
+        if day >= 1 {
+            NaiveDate::from_ymd_opt(y, m, day as u32)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+/// nth weekday of a month; n < 0 counts from the end (-1 = last such weekday).
+fn nth_weekday_of_month(y: i32, m: u32, n: i32, wd: Weekday) -> Option<NaiveDate> {
+    let last = days_in_month(y, m);
+    let matching: Vec<NaiveDate> = (1..=last)
+        .filter_map(|d| NaiveDate::from_ymd_opt(y, m, d))
+        .filter(|d| d.weekday() == wd)
+        .collect();
+    if n > 0 {
+        matching.get((n - 1) as usize).copied()
+    } else if n < 0 {
+        let idx = matching.len() as i32 + n;
+        if idx >= 0 {
+            matching.get(idx as usize).copied()
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
 fn weekday_of(s: &str) -> Option<Weekday> {
     Some(match s {
         "MO" => Weekday::Mon,
@@ -159,9 +206,13 @@ fn expand_rrule(rrule: &str, dtstart: i64, horizon: i64, cap: usize) -> Vec<i64>
         .unwrap_or(1)
         .max(1);
     let count: Option<usize> = parts.get("COUNT").and_then(|v| v.parse().ok());
+    // Instances are computed in DTSTART's clock base (TZID-local treated as
+    // naive-UTC), but a Z-suffixed UNTIL is real UTC — the bases can differ by
+    // up to a day. Slacken UNTIL by 24h so the final local-day occurrence is
+    // never dropped (COUNT still bounds exactly; the raw blob stays lossless).
     let until: Option<i64> = parts
         .get("UNTIL")
-        .and_then(|v| parse_ical_dt(v).map(|(t, _)| t));
+        .and_then(|v| parse_ical_dt(v).map(|(t, _)| t + 86_399));
     let end_limit = until.unwrap_or(horizon).min(horizon);
 
     let start_dt = chrono::DateTime::<Utc>::from_timestamp(dtstart, 0)
@@ -193,9 +244,16 @@ fn expand_rrule(rrule: &str, dtstart: i64, horizon: i64, cap: usize) -> Vec<i64>
             } else {
                 bydays
             };
-            // Walk week by week from the week of dtstart.
-            let week_start =
-                start_dt.date() - Duration::days(start_dt.date().weekday().num_days_from_monday() as i64);
+            // Weeks start on WKST (Google emits WKST=SU); wrong anchoring puts
+            // INTERVAL>1 occurrences in the wrong weeks.
+            let wkst = parts
+                .get("WKST")
+                .and_then(|v| weekday_of(v))
+                .unwrap_or(Weekday::Mon);
+            let days_since_wkst = (7 + start_dt.date().weekday().num_days_from_monday() as i64
+                - wkst.num_days_from_monday() as i64)
+                % 7;
+            let week_start = start_dt.date() - Duration::days(days_since_wkst);
             let mut wk = week_start;
             'outer: loop {
                 for day_off in 0..7 {
@@ -219,29 +277,70 @@ fn expand_rrule(rrule: &str, dtstart: i64, horizon: i64, cap: usize) -> Vec<i64>
             }
         }
         "MONTHLY" => {
-            // BYMONTHDAY (default: dtstart's day). BYDAY nth-weekday supported minimally.
-            let bymonthday: Option<u32> = parts.get("BYMONTHDAY").and_then(|v| v.parse().ok());
-            let day = bymonthday.unwrap_or(start_dt.date().day());
-            let mut y = start_dt.date().year();
-            let mut m = start_dt.date().month() as i64;
-            while out.len() < max_n {
-                if let Some(d) = NaiveDate::from_ymd_opt(y, m as u32, day) {
-                    let ts = d.and_time(time).and_utc().timestamp();
-                    if ts > end_limit {
+            // Supported: BYMONTHDAY lists incl. negative (−1 = last day) and
+            // BYDAY nth-weekday ("2TU", "-1FR"). Wrong dates are worse than
+            // fewer instances, so unsupported combos emit only dtstart.
+            let bymonthdays: Vec<i32> = parts
+                .get("BYMONTHDAY")
+                .map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect())
+                .unwrap_or_default();
+            let byday_nth: Vec<(i32, Weekday)> = parts
+                .get("BYDAY")
+                .map(|v| {
+                    v.split(',')
+                        .filter_map(|x| {
+                            let (num, wd) = x.split_at(x.len().saturating_sub(2));
+                            let weekday = weekday_of(wd)?;
+                            let n: i32 = if num.is_empty() { 0 } else { num.parse().ok()? };
+                            Some((n, weekday))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !byday_nth.is_empty() && byday_nth.iter().any(|(n, _)| *n == 0) {
+                // BYDAY without an ordinal in MONTHLY (every such weekday) —
+                // not modeled; keep just dtstart rather than invent dates.
+                // (out already holds nothing; dtstart is pushed below.)
+            } else {
+                let mut y = start_dt.date().year();
+                let mut m = start_dt.date().month() as i64;
+                'months: while out.len() < max_n {
+                    let mut month_dates: Vec<NaiveDate> = Vec::new();
+                    if !byday_nth.is_empty() {
+                        for (n, wd) in &byday_nth {
+                            if let Some(d) = nth_weekday_of_month(y, m as u32, *n, *wd) {
+                                month_dates.push(d);
+                            }
+                        }
+                    } else if !bymonthdays.is_empty() {
+                        for md in &bymonthdays {
+                            if let Some(d) = monthday(y, m as u32, *md) {
+                                month_dates.push(d);
+                            }
+                        }
+                    } else if let Some(d) =
+                        NaiveDate::from_ymd_opt(y, m as u32, start_dt.date().day())
+                    {
+                        month_dates.push(d);
+                    }
+                    month_dates.sort_unstable();
+                    for d in month_dates {
+                        let ts = d.and_time(time).and_utc().timestamp();
+                        if ts > end_limit {
+                            break 'months;
+                        }
+                        if ts >= dtstart && out.len() < max_n {
+                            out.push(ts);
+                        }
+                    }
+                    m += interval;
+                    while m > 12 {
+                        m -= 12;
+                        y += 1;
+                    }
+                    if y > 2100 {
                         break;
                     }
-                    if ts >= dtstart {
-                        out.push(ts);
-                    }
-                }
-                m += interval;
-                while m > 12 {
-                    m -= 12;
-                    y += 1;
-                }
-                // Safety stop if the month/day combo never materializes.
-                if y > 2100 {
-                    break;
                 }
             }
         }

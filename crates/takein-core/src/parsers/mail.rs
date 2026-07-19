@@ -199,10 +199,12 @@ pub fn parse(
         let (spool_path, direct_base): (Option<String>, Option<i64>) = match compression {
             Compression::Stored => (None, Some(data_start as i64)),
             Compression::Other => {
+                // Key includes the archive so two exports holding the same
+                // canonical mbox path never share (and clobber) one spool.
                 let spool = format!(
                     "{}/mail-spool-{}.mbox",
                     cache_dir,
-                    blake3::hash(entry_path.as_bytes()).to_hex()
+                    blake3::hash(format!("{archive_id}|{entry_path}").as_bytes()).to_hex()
                 );
                 (Some(spool), None)
             }

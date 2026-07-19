@@ -63,6 +63,27 @@ pub struct ExportReport {
     pub sections: Vec<Section>,
 }
 
+/// Collision-proof output names: Windows paths are case-insensitive and
+/// sanitization can make distinct names collide ("Family/Friends" vs
+/// "Family_Friends") — colliding writers get " (2)", " (3)", … suffixes.
+#[derive(Default)]
+pub struct UniqueNames {
+    used: std::collections::HashSet<String>,
+}
+
+impl UniqueNames {
+    /// `stem` (already sanitized) + `ext` (with dot, may be empty) → unique filename.
+    pub fn claim(&mut self, stem: &str, ext: &str) -> String {
+        let mut name = format!("{stem}{ext}");
+        let mut n = 2;
+        while !self.used.insert(name.to_lowercase()) {
+            name = format!("{stem} ({n}){ext}");
+            n += 1;
+        }
+        name
+    }
+}
+
 pub struct ExportCtx<'a> {
     pub conn: &'a Connection,
     pub pool: &'a SourcePool,

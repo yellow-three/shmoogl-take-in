@@ -67,7 +67,26 @@ pub fn export(ctx: &ExportCtx, cfg: &ExportConfig) -> Result<Section> {
     let mut exiftool_batch: Vec<(PathBuf, Option<i64>, Option<f64>, Option<f64>, Option<String>)> =
         Vec::new();
 
-    for (i, row) in rows.iter().enumerate() {
+    // Two passes: preferred copies first, recording which of them couldn't be
+    // read, so the second pass can promote the twin instead of losing the
+    // photo entirely.
+    let mut failed_ids: std::collections::HashSet<i64> = Default::default();
+    let prefers_this = |row: &Row| {
+        if cfg.photos_prefer_edited {
+            // Preferred copy: the edited one when a pair exists.
+            !(row.edited_id.is_some())
+        } else {
+            !(row.is_edited && row.original_id.is_some())
+        }
+    };
+    let ordered: Vec<&Row> = rows
+        .iter()
+        .filter(|r| prefers_this(r))
+        .chain(rows.iter().filter(|r| !prefers_this(r)))
+        .collect();
+
+    for (i, row) in ordered.iter().enumerate() {
+        let row = *row;
         if i % 20 == 0 {
             ctx.rep.send(
                 "export",
@@ -77,21 +96,21 @@ pub fn export(ctx: &ExportCtx, cfg: &ExportConfig) -> Result<Section> {
                 &format!("Photos {i}/{total}"),
             );
         }
-        // Edited/original policy:
-        //  prefer-edited: skip originals that have an edited twin (they land in originals/)
-        //  prefer-original: skip edited copies entirely unless keep_originals is set
-        let (skip_main, to_originals) = if cfg.photos_prefer_edited {
-            (
-                row.edited_id.is_some(), // original with an edited twin → not the main copy
-                row.edited_id.is_some() && cfg.photos_keep_originals,
-            )
-        } else {
-            (row.is_edited && row.original_id.is_some(), false)
-        };
-        if skip_main && !to_originals {
+        // Edited/original policy: the non-preferred twin goes to a subfolder
+        // when keep-both is on, is skipped otherwise — unless its preferred
+        // twin failed to read, in which case it's promoted to the main copy.
+        let is_preferred = prefers_this(row);
+        let twin_failed = row
+            .edited_id
+            .filter(|id| failed_ids.contains(id))
+            .or(row.original_id.filter(|id| failed_ids.contains(id)))
+            .is_some();
+        let to_subfolder = !is_preferred && !twin_failed && cfg.photos_keep_originals;
+        if !is_preferred && !twin_failed && !cfg.photos_keep_originals {
             section.skipped += 1;
             continue;
         }
+        let subfolder_name = if cfg.photos_prefer_edited { "originals" } else { "edited" };
 
         // Destination: Photos/YYYY/MM/name (undated → Photos/undated/)
         let sub = match row.taken_at {
@@ -104,8 +123,8 @@ pub fn export(ctx: &ExportCtx, cfg: &ExportConfig) -> Result<Section> {
             }
             None => "undated".into(),
         };
-        let dir = if to_originals {
-            root.join(&sub).join("originals")
+        let dir = if to_subfolder {
+            root.join(&sub).join(subfolder_name)
         } else {
             root.join(&sub)
         };
@@ -132,6 +151,7 @@ pub fn export(ctx: &ExportCtx, cfg: &ExportConfig) -> Result<Section> {
                     section
                         .notes
                         .push(format!("{}: read failed ({e})", row.file_name));
+                    failed_ids.insert(row.media_id);
                     continue;
                 }
             }
@@ -239,7 +259,11 @@ fn write_exif_little(
     let Some(_ext) = file_ext_of(path) else {
         anyhow::bail!("unsupported for little_exif");
     };
-    let mut meta = Metadata::new_from_path(path).unwrap_or_else(|_| Metadata::new());
+    // If the file HAS metadata that little_exif can't parse, bail to the
+    // exiftool fallback rather than silently rebuilding from empty (that
+    // would wipe orientation, camera info and any original GPS).
+    let mut meta = Metadata::new_from_path(path)
+        .map_err(|e| anyhow::anyhow!("little_exif can't read existing metadata: {e:?}"))?;
 
     if let Some(ts) = taken_at {
         if let Some(dt) = chrono::Utc.timestamp_opt(ts, 0).single() {

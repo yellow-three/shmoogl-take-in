@@ -24,17 +24,23 @@ export function PhotosTab() {
   const pending = useRef(new Set<number>());
   const scrollRef = useRef<HTMLDivElement>(null);
   const [cols, setCols] = useState(6);
+  const [rowPitch, setRowPitch] = useState(THUMB + 8);
 
   useEffect(() => {
     photosSummary().then(setSummary);
   }, []);
 
-  // Responsive column count.
+  // Responsive columns. Cells stretch to 1fr, so the true row height is the
+  // stretched cell width + gap — the virtualizer must use that, not THUMB.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const obs = new ResizeObserver(() => {
-      setCols(Math.max(2, Math.floor((el.clientWidth - 24) / (THUMB + 8))));
+      const width = el.clientWidth;
+      const c = Math.max(2, Math.floor((width - 24) / (THUMB + 8)));
+      setCols(c);
+      const cellW = (width - 24 - 8 - (c - 1) * 8) / c; // padding + grid gaps
+      setRowPitch(Math.max(THUMB, cellW) + 8);
     });
     obs.observe(el);
     return () => obs.disconnect();
@@ -46,9 +52,14 @@ export function PhotosTab() {
   const virt = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => THUMB + 8,
+    estimateSize: () => rowPitch,
     overscan: 8,
   });
+
+  useEffect(() => {
+    virt.measure();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowPitch, cols]);
 
   const ensureLoaded = useCallback(
     (index: number) => {
@@ -172,6 +183,7 @@ export function PhotosTab() {
           id={detailId}
           total={total}
           items={items}
+          ensureLoaded={ensureLoaded}
           onClose={() => setDetailId(null)}
           onNav={(id) => setDetailId(id)}
         />
@@ -215,11 +227,13 @@ function DetailView(props: {
   id: number;
   total: number;
   items: Map<number, MediaItem>;
+  ensureLoaded: (index: number) => void;
   onClose: () => void;
   onNav: (id: number) => void;
 }) {
   const [detail, setDetail] = useState<MediaDetail | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
+  const pendingNav = useRef<number | null>(null);
 
   useEffect(() => {
     setDetail(null);
@@ -234,11 +248,31 @@ function DetailView(props: {
   const nav = useCallback(
     (delta: number) => {
       if (idx === undefined) return;
-      const next = props.items.get(idx + delta);
-      if (next) props.onNav(next.id);
+      const target = idx + delta;
+      if (target < 0 || target >= props.total) return;
+      const next = props.items.get(target);
+      if (next) {
+        props.onNav(next.id);
+      } else {
+        // Neighbor page not loaded yet — fetch it and hop once it arrives.
+        pendingNav.current = target;
+        props.ensureLoaded(target);
+      }
     },
     [idx, props],
   );
+
+  // Complete a navigation that was waiting on a page load.
+  useEffect(() => {
+    if (pendingNav.current !== null) {
+      const item = props.items.get(pendingNav.current);
+      if (item) {
+        pendingNav.current = null;
+        props.onNav(item.id);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.items]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

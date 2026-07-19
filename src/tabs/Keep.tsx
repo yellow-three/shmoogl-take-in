@@ -21,22 +21,25 @@ const KEEP_COLORS: Record<string, string> = {
 };
 
 export function KeepTab() {
-  const [notes, setNotes] = useState<KeepNote[] | null>(null);
+  // Fetch everything once (archived included); label/archived filtering is
+  // client-side so the chip list never collapses and an all-archived corpus
+  // still surfaces the "Show archived" control.
+  const [allNotes, setAllNotes] = useState<KeepNote[] | null>(null);
   const [label, setLabel] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [open, setOpen] = useState<KeepNote | null>(null);
 
   useEffect(() => {
-    keepNotes(label, showArchived).then(setNotes);
-  }, [label, showArchived]);
+    keepNotes(null, true).then(setAllNotes);
+  }, []);
 
   const labels = useMemo(() => {
     const s = new Set<string>();
-    notes?.forEach((n) => n.labels.forEach((l) => s.add(l)));
+    allNotes?.forEach((n) => n.labels.forEach((l) => s.add(l)));
     return [...s].sort();
-  }, [notes]);
+  }, [allNotes]);
 
-  if (notes === null) {
+  if (allNotes === null) {
     return (
       <div className="h-full flex items-center justify-center">
         <Spinner size={26} />
@@ -44,7 +47,7 @@ export function KeepTab() {
     );
   }
 
-  if (notes.length === 0 && label === null && !showArchived) {
+  if (allNotes.length === 0) {
     return (
       <EmptyTab icon={<IconKeep size={26} />} title="No Keep notes found">
         This export doesn't include a Keep folder.
@@ -52,6 +55,10 @@ export function KeepTab() {
     );
   }
 
+  const archivedCount = allNotes.filter((n) => n.archived).length;
+  const notes = allNotes
+    .filter((n) => showArchived || !n.archived)
+    .filter((n) => label === null || n.labels.includes(label));
   const pinned = notes.filter((n) => n.pinned);
   const rest = notes.filter((n) => !n.pinned);
 
@@ -70,9 +77,17 @@ export function KeepTab() {
           ))}
           <div className="flex-1" />
           <Chip active={showArchived} onClick={() => setShowArchived((v) => !v)}>
-            {showArchived ? "Hiding nothing" : "Show archived"}
+            {showArchived ? "Hide archived" : `Show archived (${archivedCount})`}
           </Chip>
         </div>
+
+        {notes.length === 0 && (
+          <div className="text-center text-ink-soft text-sm py-16">
+            {archivedCount > 0 && !showArchived
+              ? "All matching notes are archived — use the toggle above."
+              : "Nothing matches this filter."}
+          </div>
+        )}
 
         {pinned.length > 0 && (
           <>

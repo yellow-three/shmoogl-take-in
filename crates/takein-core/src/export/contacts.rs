@@ -30,13 +30,14 @@ pub fn export(ctx: &ExportCtx) -> Result<Section> {
     for (g, v) in &rows {
         by_group.entry(g.clone()).or_default().push(v);
     }
+    let mut names = super::UniqueNames::default();
     for (group, cards) in &by_group {
-        let name = if group.is_empty() {
+        let stem = if group.is_empty() {
             "Contacts".to_string()
         } else {
             crate::util::safe_filename(group)
         };
-        let path = root.join(format!("{name}.vcf"));
+        let path = root.join(names.claim(&stem, ".vcf"));
         let mut out = std::io::BufWriter::new(std::fs::File::create(&path)?);
         for c in cards {
             out.write_all(c.as_bytes())?;

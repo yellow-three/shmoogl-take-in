@@ -32,13 +32,34 @@ pub struct IngestConfig {
 }
 
 pub fn run_ingest(cfg: &IngestConfig, rep: &Reporter) -> Result<()> {
-    // Fresh index every time — the index is disposable by design.
+    // Fresh index every time — the index is disposable by design. On Windows
+    // the delete fails while another connection (a viewer request) still holds
+    // the file open; in that case wipe the tables in place instead of silently
+    // ingesting into stale data.
     let _ = std::fs::remove_file(&cfg.db_path);
     let _ = std::fs::remove_file(cfg.db_path.with_extension("db-wal"));
     let _ = std::fs::remove_file(cfg.db_path.with_extension("db-shm"));
     std::fs::create_dir_all(&cfg.cache_dir).ok();
 
     let mut conn = db::open(&cfg.db_path)?;
+    let leftover: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'archives'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if leftover > 0 {
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS archives; DROP TABLE IF EXISTS files;
+             DROP TABLE IF EXISTS services; DROP TABLE IF EXISTS media; DROP TABLE IF EXISTS albums;
+             DROP TABLE IF EXISTS album_media; DROP TABLE IF EXISTS mail_sources;
+             DROP TABLE IF EXISTS mail_messages; DROP TABLE IF EXISTS mail_labels;
+             DROP TABLE IF EXISTS mail_message_labels; DROP TABLE IF EXISTS contacts;
+             DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS keep_notes;
+             DROP TABLE IF EXISTS history_items; DROP TABLE IF EXISTS export_runs;",
+        )?;
+    }
     db::init_schema(&conn)?;
     db::meta_set(&conn, "corpus_dir", &cfg.source_dir.to_string_lossy())?;
     db::meta_set(&conn, "cache_dir", &cfg.cache_dir.to_string_lossy())?;

@@ -52,12 +52,14 @@ pub fn export(ctx: &ExportCtx, format: MailFormat) -> Result<Section> {
 
     let mut written_total = 0i64;
     let mut label_files: HashMap<String, i64> = HashMap::new();
+    let mut names = super::UniqueNames::default();
 
     for (li, (label_id, label_name)) in labels.iter().enumerate() {
         if is_tracking_label(label_name) {
             continue;
         }
-        let safe = crate::util::safe_filename(&label_name.replace('/', " - "));
+        let stem = crate::util::safe_filename(&label_name.replace('/', " - "));
+        let safe = names.claim(&stem, "");
         ctx.rep.send(
             "export",
             "Mail",

@@ -330,7 +330,14 @@ function Reader(props: { id: number }) {
 
   const doc = useMemo(() => {
     if (!msg) return null;
-    if (msg.bodyHtml) return { kind: "html" as const, value: msg.bodyHtml };
+    if (msg.bodyHtml) {
+      // Belt and braces on top of backend sanitizing: a document-level CSP
+      // makes any remote subresource (tracking pixels via srcset/poster/CSS
+      // url()) unfetchable, keeping the "nothing leaves your machine" promise.
+      const csp =
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: cid:; style-src \'unsafe-inline\'">';
+      return { kind: "html" as const, value: csp + msg.bodyHtml };
+    }
     if (msg.bodyText) return { kind: "text" as const, value: msg.bodyText };
     return null;
   }, [msg]);

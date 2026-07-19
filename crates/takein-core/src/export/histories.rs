@@ -25,6 +25,7 @@ pub fn export(ctx: &ExportCtx) -> Result<Section> {
     }
     std::fs::create_dir_all(&root)?;
 
+    let mut names = super::UniqueNames::default();
     for (ci, cat) in categories.iter().enumerate() {
         ctx.rep.send(
             "export",
@@ -33,7 +34,7 @@ pub fn export(ctx: &ExportCtx) -> Result<Section> {
             categories.len() as u64,
             &format!("Histories: {cat}"),
         );
-        let safe = crate::util::safe_filename(&cat.replace(':', " - "));
+        let safe = names.claim(&crate::util::safe_filename(&cat.replace(':', " - ")), "");
 
         let rows: Vec<(Option<i64>, String, Option<String>, Option<String>, Option<String>)> = {
             let mut stmt = ctx.conn.prepare(
