@@ -2,6 +2,7 @@
 name = "takein-app"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Shmoogl Take-In — a Google Takeout viewer"
 
 [lib]

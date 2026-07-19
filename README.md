@@ -61,8 +61,10 @@ local organized export. Verified end-to-end against a real 26 GB ZIP64 export
 synthetic edge-case fixture. Roadmap: `docs/ROADMAP.md` (v2 = Immich/Nextcloud/
 Dawarich push, map viewer).
 
-## License
+## License & credits
 
-MIT. Format knowledge for the My Activity/YouTube HTML+JSON eras ported from
-[google_takeout_parser](https://github.com/purarue/google_takeout_parser) (MIT)
-with thanks. ExifTool © Phil Harvey, bundled under the Perl Artistic License.
+[MIT](LICENSE). This project ports format knowledge from
+[google_takeout_parser](https://github.com/purarue/google_takeout_parser) (MIT),
+bundles [ExifTool](https://exiftool.org) by Phil Harvey (Perl Artistic License),
+and owes design inspiration to Timelinize, immich-go, GPTH, Dawarich and others
+— **see [CREDITS.md](CREDITS.md) for the full acknowledgments.**

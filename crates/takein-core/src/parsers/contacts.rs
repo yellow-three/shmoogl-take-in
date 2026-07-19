@@ -197,10 +197,10 @@ mod tests {
 
     #[test]
     fn parses_vcards() {
-        let text = "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Israelsen;Andrew;;;\r\nFN:Andrew Israelsen\r\nEMAIL;TYPE=INTERNET:a@b.com\r\nTEL;TYPE=CELL:+1 555 000 1111\r\nORG:Invite Networks\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:3.0\r\nFN:Second\r\n Person\r\nEND:VCARD\r\n";
+        let text = "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Doe;Jane;;;\r\nFN:Jane Doe\r\nEMAIL;TYPE=INTERNET:a@b.com\r\nTEL;TYPE=CELL:+1 555 000 1111\r\nORG:Example Corp\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:3.0\r\nFN:Second\r\n Person\r\nEND:VCARD\r\n";
         let cards = parse_vcards(text);
         assert_eq!(cards.len(), 2);
-        assert_eq!(cards[0].fn_name, "Andrew Israelsen");
+        assert_eq!(cards[0].fn_name, "Jane Doe");
         assert_eq!(cards[0].emails, vec!["a@b.com"]);
         assert_eq!(cards[0].phones, vec!["+1 555 000 1111"]);
         assert_eq!(cards[1].fn_name, "SecondPerson");
