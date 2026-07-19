@@ -102,6 +102,7 @@ pub fn run_export(
     let started = chrono::Utc::now().timestamp();
     let dest = PathBuf::from(&cfg.dest);
     std::fs::create_dir_all(&dest)?;
+    preflight_disk_space(conn, cfg, &dest)?;
     let ctx = ExportCtx {
         conn,
         pool,
@@ -146,6 +147,85 @@ pub fn run_export(
         ],
     )?;
     Ok(report)
+}
+
+/// Fail before the first byte is written when the destination clearly can't
+/// hold the export — far kinder than "os error 112" twenty gigabytes in.
+fn preflight_disk_space(conn: &Connection, cfg: &ExportConfig, dest: &PathBuf) -> Result<()> {
+    let size_of_kind = |kind: &str| -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(total_size), 0) FROM services WHERE kind = ?1",
+            [kind],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+    let mut needed: i64 = 0;
+    if cfg.photos {
+        let mult = if cfg.photos_keep_originals { 2 } else { 1 };
+        needed += size_of_kind("photos") * mult;
+    }
+    if cfg.mail {
+        // Real folders + user labels overlap heavily; ~1.5x the mbox size is a
+        // safe upper-ish estimate after tracking-label pruning.
+        needed += size_of_kind("mail") * 3 / 2;
+    }
+    if cfg.keep {
+        needed += size_of_kind("keep");
+    }
+    if cfg.contacts || cfg.calendar || cfg.histories {
+        needed += 200 * 1024 * 1024;
+    }
+    let available = free_space_of(dest);
+    if let Some(avail) = available {
+        if (avail as i64) < needed {
+            anyhow::bail!(
+                "Not enough space at {}: the export needs roughly {:.1} GB but only {:.1} GB is free. Pick another drive or export fewer data types.",
+                dest.display(),
+                needed as f64 / 1e9,
+                avail as f64 / 1e9
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn free_space_of(path: &PathBuf) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free_bytes: u64 = 0;
+    // GetDiskFreeSpaceExW(lpDirectoryName, lpFreeBytesAvailableToCaller, ...)
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lpDirectoryName: *const u16,
+            lpFreeBytesAvailable: *mut u64,
+            lpTotalNumberOfBytes: *mut u64,
+            lpTotalNumberOfFreeBytes: *mut u64,
+        ) -> i32;
+    }
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_bytes,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Some(free_bytes)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn free_space_of(_path: &PathBuf) -> Option<u64> {
+    None
 }
 
 pub fn last_report(conn: &Connection) -> Result<Option<ExportReport>> {
