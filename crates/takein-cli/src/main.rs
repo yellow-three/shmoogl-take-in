@@ -24,6 +24,7 @@ USAGE:
   takein-cli stats --db <index.db>
   takein-cli photos-verify --db <index.db> [-n <count>]
   takein-cli mail-verify --db <index.db> [-n <count>]
+  takein-cli location-verify --db <index.db> [-n <count>]
   takein-cli thumb --db <index.db> --id <media-id> --out <file.jpg>
   takein-cli export <dest-dir> --db <index.db> [--only photos,mail,contacts,calendar,keep,histories]
              [--eml] [--no-prefer-edited] [--exiftool <path>]
@@ -127,6 +128,7 @@ fn run() -> Result<()> {
         "stats" => print_stats(&db_path)?,
         "photos-verify" => photos_verify(&db_path, n_of(&args, 20))?,
         "mail-verify" => mail_verify(&db_path, n_of(&args, 5))?,
+        "location-verify" => location_verify(&db_path, n_of(&args, 8))?,
         "thumb" => {
             let conn = db::open(PathBuf::from(&db_path).as_path())?;
             let pool = ingest::pool_from_db(&conn)?;
@@ -268,9 +270,104 @@ fn print_stats(db_path: &str) -> Result<()> {
         "events",
         "keep_notes",
         "history_items",
+        "loc_points",
+        "loc_visits",
+        "loc_trips",
+        "loc_heat",
+        "loc_days",
     ] {
         let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))?;
         println!("  {t}: {n}");
+    }
+    Ok(())
+}
+
+fn location_verify(db_path: &str, n: usize) -> Result<()> {
+    let conn = db::open(PathBuf::from(db_path).as_path())?;
+    let s = query::loc_summary(&conn)?;
+    let fmt_day = |t: Option<i64>| {
+        t.and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| "—".into())
+    };
+    println!(
+        "== summary ==\n  points={} visits={} trips={} range={}..{} months-with-data={} center={:.4},{:.4}",
+        s.point_count,
+        s.visit_count,
+        s.trip_count,
+        fmt_day(s.date_min),
+        fmt_day(s.date_max),
+        s.months.len(),
+        s.center_lat,
+        s.center_lon,
+    );
+    println!("== activity breakdown ==");
+    {
+        let mut stmt = conn.prepare(
+            "SELECT activity, COUNT(*), COALESCE(SUM(distance_m), 0) / 1000 FROM loc_trips
+             GROUP BY activity ORDER BY COUNT(*) DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        for row in rows {
+            let (act, cnt, km) = row?;
+            println!("  {act}: {cnt} trips, {km} km");
+        }
+    }
+    println!("== top places ==");
+    for p in query::loc_places(&conn, "", n as i64)? {
+        println!(
+            "  {} — {} visits, {:.1} h total{}",
+            p.name,
+            p.visit_count,
+            p.total_secs as f64 / 3600.0,
+            p.address.map(|a| format!(" ({a})")).unwrap_or_default()
+        );
+    }
+    println!("== heat tiers ==");
+    {
+        let mut stmt = conn.prepare(
+            "SELECT z, COUNT(*), SUM(cnt) FROM loc_heat GROUP BY z ORDER BY z",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        for row in rows {
+            let (z, cells, total) = row?;
+            println!("  z={z}: {cells} cells, {total} points binned");
+        }
+    }
+    // A busy-day spot check: fetch the densest day end-to-end like the UI would.
+    let busiest: Option<String> = conn
+        .query_row(
+            "SELECT day FROM loc_days ORDER BY point_count + visit_count * 100 DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(day) = busiest {
+        let t0 = std::time::Instant::now();
+        let d = query::loc_day(&conn, &day)?;
+        println!(
+            "== busiest day {day} ==\n  visits={} trips={} track-points={} ({:?})",
+            d.visits.len(),
+            d.trips.len(),
+            d.track.len(),
+            t0.elapsed()
+        );
+        for v in d.visits.iter().take(n) {
+            println!(
+                "  {} → {}  {}",
+                chrono::DateTime::from_timestamp(v.ts_start, 0)
+                    .map(|d| d.format("%H:%M").to_string())
+                    .unwrap_or_default(),
+                chrono::DateTime::from_timestamp(v.ts_end, 0)
+                    .map(|d| d.format("%H:%M").to_string())
+                    .unwrap_or_default(),
+                v.name.clone().unwrap_or_else(|| "(unnamed)".into())
+            );
+        }
     }
     Ok(())
 }
@@ -374,6 +471,11 @@ fn sample_table(db_path: &str, table: &str, n: usize) -> Result<()> {
         "events",
         "keep_notes",
         "history_items",
+        "loc_points",
+        "loc_visits",
+        "loc_trips",
+        "loc_heat",
+        "loc_days",
     ];
     if !allowed.contains(&table) {
         bail!("unknown table {table}");

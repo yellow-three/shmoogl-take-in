@@ -8,11 +8,16 @@ import type {
   ExportConfig,
   ExportProgress,
   ExportReport,
+  HeatCell,
   HistoryCategory,
   HistoryItem,
   IngestProgress,
   KeepNote,
   LabelInfo,
+  LocDay,
+  LocDayDetail,
+  LocPlace,
+  LocSummary,
   MailFull,
   MailRow,
   MediaDetail,
@@ -63,6 +68,20 @@ export const historyPage = (
     limit,
     search,
   });
+
+export const locationSummary = () => invoke<LocSummary>("location_summary");
+export const locationDays = (ym: string) => invoke<LocDay[]>("location_days", { ym });
+export const locationDay = (day: string) => invoke<LocDayDetail>("location_day", { day });
+export const locationHeat = (
+  zoom: number,
+  minLat: number,
+  minLon: number,
+  maxLat: number,
+  maxLon: number,
+) =>
+  invoke<HeatCell[]>("location_heat", { zoom, minLat, minLon, maxLat, maxLon });
+export const locationPlaces = (search: string, limit: number) =>
+  invoke<LocPlace[]>("location_places", { search, limit });
 
 export const exportStart = (config: ExportConfig) => invoke<void>("export_start", { config });
 export const exportLastReport = () => invoke<ExportReport | null>("export_last_report");

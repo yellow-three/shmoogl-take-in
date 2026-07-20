@@ -47,19 +47,47 @@ export function PhotosTab() {
   }, [summary]);
 
   const total = summary?.total ?? 0;
-  const rowCount = Math.ceil(total / cols);
+
+  // Google-Photos-style layout: a sticky-feeling month header row, then that
+  // month's photo rows; months never share a grid row.
+  type LayoutRow =
+    | { type: "header"; label: string; year: string }
+    | { type: "row"; start: number; n: number };
+  const HEADER_H = 52;
+  const { layout, yearRows } = useMemo(() => {
+    const rows: LayoutRow[] = [];
+    const yearRows = new Map<string, number>();
+    if (!summary) return { layout: rows, yearRows };
+    let covered = 0;
+    for (const m of summary.months) {
+      const year = m.ym.slice(0, 4);
+      if (!yearRows.has(year)) yearRows.set(year, rows.length);
+      rows.push({ type: "header", label: fmtMonthLabel(m.ym), year });
+      for (let i = 0; i < m.count; i += cols) {
+        rows.push({ type: "row", start: m.startIndex + i, n: Math.min(cols, m.count - i) });
+      }
+      covered = m.startIndex + m.count;
+    }
+    if (covered < summary.total) {
+      if (covered > 0) rows.push({ type: "header", label: "Undated", year: "" });
+      for (let i = covered; i < summary.total; i += cols) {
+        rows.push({ type: "row", start: i, n: Math.min(cols, summary.total - i) });
+      }
+    }
+    return { layout: rows, yearRows };
+  }, [summary, cols]);
 
   const virt = useVirtualizer({
-    count: rowCount,
+    count: layout.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => rowPitch,
+    estimateSize: (i) => (layout[i]?.type === "header" ? HEADER_H : rowPitch),
     overscan: 8,
   });
 
   useEffect(() => {
     virt.measure();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rowPitch, cols]);
+  }, [rowPitch, cols, layout]);
 
   const ensureLoaded = useCallback(
     (index: number) => {
@@ -83,25 +111,12 @@ export function PhotosTab() {
   useEffect(() => {
     if (!total) return;
     for (const row of vRows) {
-      const first = row.index * cols;
-      ensureLoaded(Math.min(first, total - 1));
-      ensureLoaded(Math.min(first + cols - 1, total - 1));
+      const lr = layout[row.index];
+      if (!lr || lr.type !== "row") continue;
+      ensureLoaded(lr.start);
+      ensureLoaded(Math.min(lr.start + lr.n - 1, total - 1));
     }
-  }, [vRows, cols, total, ensureLoaded]);
-
-  // Timeline scrubber: month markers mapped to scroll offsets.
-  const scrubber = useMemo(() => {
-    if (!summary) return [];
-    const marks: { label: string; row: number; year: string }[] = [];
-    let lastYear = "";
-    for (const m of summary.months) {
-      const year = m.ym.slice(0, 4);
-      marks.push({ label: m.ym, row: Math.floor(m.startIndex / cols), year });
-      lastYear = year;
-    }
-    void lastYear;
-    return marks;
-  }, [summary, cols]);
+  }, [vRows, layout, total, ensureLoaded]);
 
   if (summary === null) {
     return (
@@ -120,7 +135,7 @@ export function PhotosTab() {
     );
   }
 
-  const years = [...new Set(scrubber.map((s) => s.year))];
+  const years = [...yearRows.keys()];
 
   return (
     <div className="h-full flex">
@@ -128,53 +143,67 @@ export function PhotosTab() {
         <div
           style={{ height: virt.getTotalSize(), width: "100%", position: "relative" }}
         >
-          {vRows.map((row) => (
-            <div
-              key={row.key}
-              style={{
-                position: "absolute",
-                top: 0,
-                left: 0,
-                width: "100%",
-                transform: `translateY(${row.start}px)`,
-                display: "grid",
-                gridTemplateColumns: `repeat(${cols}, 1fr)`,
-                gap: 8,
-                padding: "0 4px",
-              }}
-            >
-              {Array.from({ length: cols }, (_, c) => {
-                const idx = row.index * cols + c;
-                if (idx >= total) return <div key={c} />;
-                const item = items.get(idx);
-                return (
-                  <Cell
-                    key={c}
-                    item={item}
-                    onOpen={(id) => setDetailId(id)}
-                  />
-                );
-              })}
-            </div>
-          ))}
+          {vRows.map((row) => {
+            const lr = layout[row.index];
+            if (!lr) return null;
+            const base: React.CSSProperties = {
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: "100%",
+              transform: `translateY(${row.start}px)`,
+            };
+            if (lr.type === "header") {
+              return (
+                <div
+                  key={row.key}
+                  style={{ ...base, height: HEADER_H }}
+                  className="flex items-end pb-2 px-1.5"
+                >
+                  <span className="text-[15px] font-semibold">{lr.label}</span>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={row.key}
+                style={{
+                  ...base,
+                  display: "grid",
+                  gridTemplateColumns: `repeat(${cols}, 1fr)`,
+                  gap: 8,
+                  padding: "0 4px",
+                }}
+              >
+                {Array.from({ length: cols }, (_, c) => {
+                  if (c >= lr.n) return <div key={c} />;
+                  const idx = lr.start + c;
+                  const item = items.get(idx);
+                  return (
+                    <Cell key={c} item={item} onOpen={(id) => setDetailId(id)} />
+                  );
+                })}
+              </div>
+            );
+          })}
         </div>
       </div>
 
       {/* Timeline scrubber */}
       {years.length > 1 && (
         <div className="w-14 shrink-0 border-l border-line/60 py-4 flex flex-col items-center gap-1 overflow-y-auto">
-          {years.map((y) => {
-            const mark = scrubber.find((s) => s.year === y);
-            return (
-              <button
-                key={y}
-                className="text-[11px] text-ink-faint hover:text-clay-deep py-1 tabular-nums"
-                onClick={() => mark && virt.scrollToIndex(mark.row, { align: "start" })}
-              >
-                {y}
-              </button>
-            );
-          })}
+          {years.map((y) => (
+            <button
+              key={y}
+              className="text-[11px] text-ink-faint hover:text-clay-deep py-1 tabular-nums"
+              onClick={() => {
+                const r = yearRows.get(y);
+                if (r !== undefined) virt.scrollToIndex(r, { align: "start" });
+              }}
+            >
+              {y}
+            </button>
+          ))}
         </div>
       )}
 
@@ -417,6 +446,17 @@ function Field(props: { label: string; children: React.ReactNode }) {
       <div>{props.children}</div>
     </div>
   );
+}
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+/** "2024-07" → "July 2024" */
+function fmtMonthLabel(ym: string): string {
+  const m = Number(ym.slice(5, 7));
+  return `${MONTH_NAMES[m - 1] ?? ym} ${ym.slice(0, 4)}`;
 }
 
 function provenanceLabel(src: string): string {

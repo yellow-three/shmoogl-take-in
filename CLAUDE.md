@@ -64,7 +64,9 @@ takein-cli export <dest> --db ... --exiftool src-tauri\binaries\exiftool.exe
 
 Expected real-data baselines (deviations = regression): 4,428 files, **574
 media (100% sidecar-matched)**, 3,809 mail messages / 16 labels, 30 events,
-580 keep notes, 18,051 history items. Fixture: 9 media = 7 sidecar (1
+580 keep notes, 18,051 history items; location (`location-verify`): **299,928
+points, 4,795 visits, 4,774 trips**, range 2023-02-28..2025-01-15, 682
+loc_days, heat tiers 13/60/481/3,744/18,223 cells, drive=4,139 trips. Fixture: 9 media = 7 sidecar (1
 cross-part, 1 truncated-name) + 2 EXIF. After photo-export changes, verify
 EXIF on random exported files with exiftool (`-DateTimeOriginal -s3`) against
 `photos-verify` output — the build session held this at 20/20 exact.
@@ -137,9 +139,23 @@ trust the export in hand and fix the doc (`docs/FORMATS.md` is the parser
 bible). For UI work, keep the warm/calm design language — this app shows
 people their memories; it's a gallery, not an admin tool.
 
+## v2 (July 2026): the Places map + polish
+
+v0.2.0 added: full Location History parsing (all three schemas → loc_points/
+loc_visits/loc_trips/loc_heat/loc_days; `parsers/location.rs` streams the
+multi-hundred-MB Records.json with a serde DeserializeSeed and bins a
+multi-resolution mercator heat grid while streaming), query::loc_* APIs, the
+Places tab (MapLibre + bundled world-atlas basemap — no tiles, fully offline),
+Google-Photos-style month headers in the photos grid, row-major Keep masonry
+(date order reads left→right), and a portable single-exe release asset.
+`takein-cli location-verify` is the acceptance harness. Real-data location
+baselines: see the Testing section.
+
 ## Next work (pick up here)
 
-Near-term polish observed during dogfooding, roughly in value order:
+**docs/V3-PLAN.md is the authoritative deferred-work list** (location export
+is already written but unwired; service pushes; detailed offline basemap;
+phone-export fixture). Older polish items still open:
 1. Save-all-attachments + attachment thumbnails in the mail reader
    (`mail-att` protocol route already serves bytes).
 2. Video thumbnails (currently placeholder tiles; needs a frame extractor —

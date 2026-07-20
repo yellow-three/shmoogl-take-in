@@ -209,3 +209,71 @@ export interface ExportReport {
     notes: string[];
   }[];
 }
+
+export interface LocMonth {
+  ym: string;
+  dayCount: number;
+  distanceM: number;
+}
+
+export interface LocSummary {
+  pointCount: number;
+  visitCount: number;
+  tripCount: number;
+  dateMin: number | null;
+  dateMax: number | null;
+  months: LocMonth[];
+  centerLat: number;
+  centerLon: number;
+}
+
+export interface LocDay {
+  day: string;
+  pointCount: number;
+  visitCount: number;
+  tripCount: number;
+  distanceM: number;
+}
+
+export interface LocVisit {
+  id: number;
+  tsStart: number;
+  tsEnd: number;
+  lat: number;
+  lon: number;
+  name: string | null;
+  address: string | null;
+  confidence: number | null;
+}
+
+export interface LocTrip {
+  id: number;
+  tsStart: number;
+  tsEnd: number;
+  activity: string;
+  distanceM: number | null;
+  path: [number, number][];
+}
+
+export interface LocDayDetail {
+  day: string;
+  visits: LocVisit[];
+  trips: LocTrip[];
+  track: [number, number, number][];
+}
+
+export interface HeatCell {
+  lat: number;
+  lon: number;
+  cnt: number;
+}
+
+export interface LocPlace {
+  name: string;
+  address: string | null;
+  lat: number;
+  lon: number;
+  visitCount: number;
+  totalSecs: number;
+  lastVisit: number;
+}

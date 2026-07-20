@@ -767,3 +767,331 @@ pub fn history_page(
         total,
     })
 }
+
+// ============================== Location / Places ==============================
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocMonth {
+    pub ym: String,
+    pub day_count: i64,
+    pub distance_m: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocSummary {
+    pub point_count: i64,
+    pub visit_count: i64,
+    pub trip_count: i64,
+    pub date_min: Option<i64>,
+    pub date_max: Option<i64>,
+    pub months: Vec<LocMonth>,
+    /// Center of gravity of the heat grid — a sane initial map view.
+    pub center_lat: f64,
+    pub center_lon: f64,
+}
+
+pub fn loc_summary(conn: &Connection) -> Result<LocSummary> {
+    let point_count: i64 = conn.query_row("SELECT COUNT(*) FROM loc_points", [], |r| r.get(0))?;
+    let visit_count: i64 = conn.query_row("SELECT COUNT(*) FROM loc_visits", [], |r| r.get(0))?;
+    let trip_count: i64 = conn.query_row("SELECT COUNT(*) FROM loc_trips", [], |r| r.get(0))?;
+    let (date_min, date_max): (Option<i64>, Option<i64>) = conn.query_row(
+        "SELECT MIN(t), MAX(t) FROM (
+            SELECT MIN(ts) t FROM loc_points UNION ALL SELECT MAX(ts) FROM loc_points
+            UNION ALL SELECT MIN(ts_start) FROM loc_visits UNION ALL SELECT MAX(ts_start) FROM loc_visits
+            UNION ALL SELECT MIN(ts_start) FROM loc_trips UNION ALL SELECT MAX(ts_start) FROM loc_trips
+        )",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut stmt = conn.prepare(
+        "SELECT substr(day, 1, 7) ym, COUNT(*), SUM(distance_m) FROM loc_days
+         GROUP BY ym ORDER BY ym",
+    )?;
+    let months: Vec<LocMonth> = stmt
+        .query_map([], |r| {
+            Ok(LocMonth {
+                ym: r.get(0)?,
+                day_count: r.get(1)?,
+                distance_m: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            })
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    // Weighted center from the coarsest heat tier (a handful of rows).
+    let (center_lat, center_lon): (f64, f64) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(lat * cnt) / NULLIF(SUM(cnt), 0), 0),
+                    COALESCE(SUM(lon * cnt) / NULLIF(SUM(cnt), 0), 0)
+             FROM loc_heat WHERE z = (SELECT MIN(z) FROM loc_heat)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0.0, 0.0));
+    Ok(LocSummary {
+        point_count,
+        visit_count,
+        trip_count,
+        date_min,
+        date_max,
+        months,
+        center_lat,
+        center_lon,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocDay {
+    pub day: String,
+    pub point_count: i64,
+    pub visit_count: i64,
+    pub trip_count: i64,
+    pub distance_m: i64,
+}
+
+/// Days of one month ("2024-07") that have any location data.
+pub fn loc_days(conn: &Connection, ym: &str) -> Result<Vec<LocDay>> {
+    let mut stmt = conn.prepare(
+        "SELECT day, point_count, visit_count, trip_count, distance_m FROM loc_days
+         WHERE day LIKE ?1 ORDER BY day",
+    )?;
+    let rows = stmt.query_map([format!("{ym}-%")], |r| {
+        Ok(LocDay {
+            day: r.get(0)?,
+            point_count: r.get(1)?,
+            visit_count: r.get(2)?,
+            trip_count: r.get(3)?,
+            distance_m: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocVisit {
+    pub id: i64,
+    pub ts_start: i64,
+    pub ts_end: i64,
+    pub lat: f64,
+    pub lon: f64,
+    pub name: Option<String>,
+    pub address: Option<String>,
+    pub confidence: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocTrip {
+    pub id: i64,
+    pub ts_start: i64,
+    pub ts_end: i64,
+    pub activity: String,
+    pub distance_m: Option<i64>,
+    /// [[lat, lon], …]
+    pub path: Value,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocDayDetail {
+    pub day: String,
+    pub visits: Vec<LocVisit>,
+    pub trips: Vec<LocTrip>,
+    /// Raw GPS track for the day, [[ts, lat, lon], …], downsampled.
+    pub track: Vec<[f64; 3]>,
+}
+
+/// Local-time [start, end) of a YYYY-MM-DD day, matching loc_days grouping.
+fn day_bounds(day: &str) -> Result<(i64, i64)> {
+    use chrono::{Local, NaiveDate, TimeZone};
+    let d = NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .map_err(|e| anyhow::anyhow!("bad day {day}: {e}"))?;
+    let start = Local
+        .from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .ok_or_else(|| anyhow::anyhow!("bad local time for {day}"))?;
+    let end = Local
+        .from_local_datetime(&(d + chrono::Days::new(1)).and_hms_opt(0, 0, 0).unwrap())
+        .latest()
+        .ok_or_else(|| anyhow::anyhow!("bad local time for {day}"))?;
+    Ok((start.timestamp(), end.timestamp()))
+}
+
+const MAX_TRACK_POINTS: usize = 2000;
+
+pub fn loc_day(conn: &Connection, day: &str) -> Result<LocDayDetail> {
+    let (t0, t1) = day_bounds(day)?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, ts_start, ts_end, lat, lon, name, address, confidence FROM loc_visits
+         WHERE ts_start >= ?1 AND ts_start < ?2 ORDER BY ts_start",
+    )?;
+    let visits: Vec<LocVisit> = stmt
+        .query_map(params![t0, t1], |r| {
+            Ok(LocVisit {
+                id: r.get(0)?,
+                ts_start: r.get(1)?,
+                ts_end: r.get(2)?,
+                lat: r.get(3)?,
+                lon: r.get(4)?,
+                name: r.get(5)?,
+                address: r.get(6)?,
+                confidence: r.get(7)?,
+            })
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, ts_start, ts_end, activity, distance_m, path_json FROM loc_trips
+         WHERE ts_start >= ?1 AND ts_start < ?2 ORDER BY ts_start",
+    )?;
+    let trips: Vec<LocTrip> = stmt
+        .query_map(params![t0, t1], |r| {
+            Ok(LocTrip {
+                id: r.get(0)?,
+                ts_start: r.get(1)?,
+                ts_end: r.get(2)?,
+                activity: r.get(3)?,
+                distance_m: r.get(4)?,
+                path: serde_json::from_str(&r.get::<_, String>(5)?)
+                    .unwrap_or(Value::Array(vec![])),
+            })
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+
+    // Downsample the raw track with a fixed stride so a dense day still
+    // renders instantly. The unique index (ts, lat, lon) drives the range scan.
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM loc_points WHERE ts >= ?1 AND ts < ?2",
+        params![t0, t1],
+        |r| r.get(0),
+    )?;
+    let stride = ((n as usize).div_ceil(MAX_TRACK_POINTS)).max(1) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT ts, lat, lon FROM (
+            SELECT ts, lat, lon, ROW_NUMBER() OVER (ORDER BY ts) rn
+            FROM loc_points WHERE ts >= ?1 AND ts < ?2
+         ) WHERE (rn - 1) % ?3 = 0 ORDER BY ts",
+    )?;
+    let track: Vec<[f64; 3]> = stmt
+        .query_map(params![t0, t1, stride], |r| {
+            Ok([
+                r.get::<_, i64>(0)? as f64,
+                r.get::<_, f64>(1)?,
+                r.get::<_, f64>(2)?,
+            ])
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+
+    Ok(LocDayDetail {
+        day: day.to_string(),
+        visits,
+        trips,
+        track,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeatCell {
+    pub lat: f64,
+    pub lon: f64,
+    pub cnt: i64,
+}
+
+const MAX_HEAT_CELLS: i64 = 20_000;
+
+/// Heat cells inside a bbox, at the grid tier that fits the display zoom.
+/// `zoom` is the MapLibre zoom level; cells come from the tier giving roughly
+/// 8×8 cells per on-screen tile.
+pub fn loc_heat(
+    conn: &Connection,
+    zoom: f64,
+    min_lat: f64,
+    min_lon: f64,
+    max_lat: f64,
+    max_lon: f64,
+) -> Result<Vec<HeatCell>> {
+    let tiers = crate::parsers::location::HEAT_TIERS;
+    let want = (zoom.max(0.0) as u32 + 3) as u8;
+    let z = tiers
+        .iter()
+        .copied()
+        .find(|&t| t >= want)
+        .unwrap_or(*tiers.last().unwrap());
+
+    // bbox → mercator cell range (clamped; no antimeridian wrap in v1).
+    let side = (1u64 << z) as f64;
+    let merc = |lat: f64, lon: f64| -> (f64, f64) {
+        let x = (lon + 180.0) / 360.0;
+        let lat = lat.clamp(-85.05112878, 85.05112878);
+        let s = lat.to_radians().sin();
+        let y = 0.5 - ((1.0 + s) / (1.0 - s)).ln() / (4.0 * std::f64::consts::PI);
+        (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
+    };
+    let (x0, y1) = merc(min_lat, min_lon); // min lat → max merc y
+    let (x1, y0) = merc(max_lat, max_lon);
+    let cx0 = (x0 * side).floor() as i64;
+    let cx1 = (x1 * side).ceil() as i64;
+    let cy0 = (y0 * side).floor() as i64;
+    let cy1 = (y1 * side).ceil() as i64;
+
+    let mut stmt = conn.prepare_cached(
+        "SELECT lat, lon, cnt FROM loc_heat
+         WHERE z = ?1 AND cx BETWEEN ?2 AND ?3 AND cy BETWEEN ?4 AND ?5
+         ORDER BY cnt DESC LIMIT ?6",
+    )?;
+    let rows = stmt.query_map(params![z, cx0, cx1, cy0, cy1, MAX_HEAT_CELLS], |r| {
+        Ok(HeatCell {
+            lat: r.get(0)?,
+            lon: r.get(1)?,
+            cnt: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocPlace {
+    pub name: String,
+    pub address: Option<String>,
+    pub lat: f64,
+    pub lon: f64,
+    pub visit_count: i64,
+    pub total_secs: i64,
+    pub last_visit: i64,
+}
+
+/// Most-visited places, aggregated over all visits. `search` filters by
+/// name/address substring.
+pub fn loc_places(conn: &Connection, search: &str, limit: i64) -> Result<Vec<LocPlace>> {
+    let like = format!("%{}%", search.replace('%', "\\%").replace('_', "\\_"));
+    let mut stmt = conn.prepare_cached(
+        "SELECT COALESCE(name, address, 'Unnamed place') n,
+                MAX(address),
+                AVG(lat), AVG(lon),
+                COUNT(*),
+                CAST(SUM(ts_end - ts_start) AS INTEGER),
+                MAX(ts_start)
+         FROM loc_visits
+         WHERE (?1 = '%%' OR name LIKE ?1 ESCAPE '\\' OR address LIKE ?1 ESCAPE '\\')
+         GROUP BY COALESCE(place_id, n)
+         ORDER BY COUNT(*) DESC
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![like, limit], |r| {
+        Ok(LocPlace {
+            name: r.get(0)?,
+            address: r.get(1)?,
+            lat: r.get(2)?,
+            lon: r.get(3)?,
+            visit_count: r.get(4)?,
+            total_secs: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+            last_visit: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}

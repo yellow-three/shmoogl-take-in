@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { IconClose } from "../icons";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 export function AboutModal(props: { onClose: () => void }) {
   useEffect(() => {

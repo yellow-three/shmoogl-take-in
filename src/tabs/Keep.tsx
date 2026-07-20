@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { attachmentUrl, keepNotes } from "../ipc";
 import type { KeepNote } from "../types";
 import { EmptyTab, Spinner, fmtDate } from "../components/ui";
@@ -135,11 +135,38 @@ function SectionLabel(props: { children: React.ReactNode }) {
   );
 }
 
+/** Masonry that distributes notes row-major (left→right, then down), so the
+ *  date order stays readable — CSS `columns` fills column-by-column, which
+ *  scattered dates vertically. */
 function Masonry(props: { notes: KeepNote[]; onOpen: (n: KeepNote) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [cols, setCols] = useState(3);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const obs = new ResizeObserver(() => {
+      setCols(Math.max(2, Math.min(4, Math.floor(el.clientWidth / 280))));
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+  const columns = useMemo(() => {
+    const out: KeepNote[][] = Array.from({ length: cols }, () => []);
+    props.notes.forEach((n, i) => out[i % cols].push(n));
+    return out;
+  }, [props.notes, cols]);
   return (
-    <div className="columns-2 md:columns-3 xl:columns-4 gap-4 mb-6">
-      {props.notes.map((n) => (
-        <NoteCard key={n.id} note={n} onOpen={() => props.onOpen(n)} />
+    <div
+      ref={ref}
+      className="grid gap-4 mb-6"
+      style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }}
+    >
+      {columns.map((col, i) => (
+        <div key={i} className="flex flex-col gap-0 min-w-0">
+          {col.map((n) => (
+            <NoteCard key={n.id} note={n} onOpen={() => props.onOpen(n)} />
+          ))}
+        </div>
       ))}
     </div>
   );

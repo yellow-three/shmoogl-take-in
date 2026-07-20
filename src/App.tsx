@@ -9,6 +9,7 @@ import {
   IconExport,
   IconHistories,
   IconKeep,
+  IconLocation,
   IconMail,
   IconPhotos,
   IconRefresh,
@@ -23,6 +24,7 @@ import { MailTab } from "./tabs/Mail";
 import { ContactsTab } from "./tabs/Contacts";
 import { CalendarTab } from "./tabs/Calendar";
 import { KeepTab } from "./tabs/Keep";
+import { PlacesTab } from "./tabs/Places";
 import { HistoriesTab } from "./tabs/Histories";
 import { ExportTab } from "./tabs/Export";
 
@@ -33,6 +35,7 @@ const TABS = [
   { key: "contacts", label: "Contacts", icon: IconContacts },
   { key: "calendar", label: "Calendar", icon: IconCalendar },
   { key: "keep", label: "Keep", icon: IconKeep },
+  { key: "places", label: "Places", icon: IconLocation },
   { key: "histories", label: "Histories", icon: IconHistories },
   { key: "export", label: "Export", icon: IconExport },
 ] as const;
@@ -66,7 +69,7 @@ export default function App() {
   // Keyboard navigation: Ctrl+1..8 switches tabs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key >= "1" && e.key <= "8") {
+      if (e.ctrlKey && e.key >= "1" && e.key <= "9") {
         const idx = Number(e.key) - 1;
         if (TABS[idx]) setTab(TABS[idx].key);
         e.preventDefault();
@@ -165,6 +168,7 @@ export default function App() {
           {tab === "contacts" && <ContactsTab />}
           {tab === "calendar" && <CalendarTab />}
           {tab === "keep" && <KeepTab />}
+          {tab === "places" && <PlacesTab />}
           {tab === "histories" && <HistoriesTab />}
           {tab === "export" && <ExportTab />}
         </div>

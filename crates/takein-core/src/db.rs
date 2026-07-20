@@ -186,6 +186,71 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS hist_by_cat_ts ON history_items(category, ts DESC);
 
+        -- Location History (Places tab). loc_points can hold millions of
+        -- rows; each unique index doubles as the time-range index and dedupes
+        -- overlapping exports dropped into one corpus folder.
+        CREATE TABLE IF NOT EXISTS loc_points(
+            id INTEGER PRIMARY KEY,
+            ts INTEGER NOT NULL,
+            lat REAL NOT NULL,
+            lon REAL NOT NULL,
+            accuracy_m INTEGER,
+            source TEXT,                 -- GPS|WIFI|CELL|MANUAL|PHONE|…
+            altitude INTEGER,
+            velocity INTEGER
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS loc_points_uni ON loc_points(ts, lat, lon);
+
+        CREATE TABLE IF NOT EXISTS loc_visits(
+            id INTEGER PRIMARY KEY,
+            ts_start INTEGER NOT NULL,
+            ts_end INTEGER NOT NULL,
+            lat REAL NOT NULL,
+            lon REAL NOT NULL,
+            name TEXT,
+            address TEXT,
+            place_id TEXT,
+            confidence REAL,             -- normalized 0..1
+            origin TEXT NOT NULL         -- semantic | phone
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS loc_visits_uni ON loc_visits(ts_start, ts_end, lat, lon);
+
+        CREATE TABLE IF NOT EXISTS loc_trips(
+            id INTEGER PRIMARY KEY,
+            ts_start INTEGER NOT NULL,
+            ts_end INTEGER NOT NULL,
+            activity TEXT NOT NULL,      -- normalized vocabulary (drive|walk|…)
+            activity_raw TEXT,
+            distance_m INTEGER,
+            confidence REAL,
+            start_lat REAL NOT NULL, start_lon REAL NOT NULL,
+            end_lat REAL NOT NULL, end_lon REAL NOT NULL,
+            path_json TEXT NOT NULL,     -- [[lat,lon],…] capped waypoints
+            origin TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS loc_trips_uni ON loc_trips(ts_start, ts_end, start_lat, start_lon);
+
+        -- Multi-resolution web-mercator bins so the heatmap is a bbox lookup,
+        -- not a million-row scan. z = log2(cells per world side).
+        CREATE TABLE IF NOT EXISTS loc_heat(
+            z INTEGER NOT NULL,
+            cx INTEGER NOT NULL,
+            cy INTEGER NOT NULL,
+            cnt INTEGER NOT NULL,
+            lat REAL NOT NULL,           -- cell center
+            lon REAL NOT NULL,
+            PRIMARY KEY(z, cx, cy)
+        ) WITHOUT ROWID;
+
+        -- Per-day rollup (local-time days) for the timeline browser.
+        CREATE TABLE IF NOT EXISTS loc_days(
+            day TEXT PRIMARY KEY,        -- YYYY-MM-DD
+            point_count INTEGER NOT NULL DEFAULT 0,
+            visit_count INTEGER NOT NULL DEFAULT 0,
+            trip_count INTEGER NOT NULL DEFAULT 0,
+            distance_m INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID;
+
         CREATE TABLE IF NOT EXISTS export_runs(
             id INTEGER PRIMARY KEY,
             started_at INTEGER NOT NULL,

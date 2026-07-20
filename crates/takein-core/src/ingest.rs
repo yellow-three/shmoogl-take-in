@@ -57,7 +57,10 @@ pub fn run_ingest(cfg: &IngestConfig, rep: &Reporter) -> Result<()> {
              DROP TABLE IF EXISTS mail_messages; DROP TABLE IF EXISTS mail_labels;
              DROP TABLE IF EXISTS mail_message_labels; DROP TABLE IF EXISTS contacts;
              DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS keep_notes;
-             DROP TABLE IF EXISTS history_items; DROP TABLE IF EXISTS export_runs;",
+             DROP TABLE IF EXISTS history_items; DROP TABLE IF EXISTS export_runs;
+             DROP TABLE IF EXISTS loc_points; DROP TABLE IF EXISTS loc_visits;
+             DROP TABLE IF EXISTS loc_trips; DROP TABLE IF EXISTS loc_heat;
+             DROP TABLE IF EXISTS loc_days;",
         )?;
     }
     db::init_schema(&conn)?;

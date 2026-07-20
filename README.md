@@ -2,9 +2,21 @@
 
 **A Google Takeout viewer first, migrator second.** Point it at your pile of
 `takeout-*.zip` files; it shows you everything inside — photos with their real
-dates, mail with your Gmail labels intact, notes, calendars, histories — and
-exports it cleanly organized. No config, no fiddling, nothing extracted,
-nothing modified.
+dates, mail with your Gmail labels intact, notes, calendars, a map of
+everywhere you've been, histories — and exports it cleanly organized. No
+config, no fiddling, nothing extracted, nothing modified.
+
+<p align="center">
+  <a href="https://github.com/AndrewIsraelsen/shmoogl-take-in/releases/latest/download/Shmoogl.Take-In.exe">
+    <img src="https://img.shields.io/badge/⬇%20%20Download%20for%20Windows-Shmoogl%20Take--In-c2703e?style=for-the-badge&labelColor=3d3428" alt="Download for Windows" height="46">
+  </a>
+</p>
+<p align="center">
+  One file. No installer, nothing else to set up — download, double-click, point
+  it at your Takeout folder.<br>
+  <sub>Windows will warn about an unknown publisher the first time (the app
+  isn't code-signed yet) — click "More info" → "Run anyway".</sub>
+</p>
 
 *Works with Google Takeout exports. Not affiliated with Google.*
 
@@ -20,6 +32,11 @@ nothing modified.
 - **Labels survive.** Gmail's `X-Gmail-Labels` header — which every other tool
   throws away — becomes a browsable folder tree and per-label `.mbox` exports
   that import into Thunderbird with structure intact.
+- **The Places tab** is a built-in map of your Google Timeline — heatmap of
+  everywhere you've been, plus a day-by-day browser with recognized places,
+  trips colored by how you traveled, and your raw GPS track. All three
+  Google location formats (Records.json, Semantic monthly files, and the
+  post-2024 phone export) are normalized into one model. Fully offline.
 - **The Histories tab** unifies the data with no other home: My Activity
   (HTML and JSON eras), YouTube, Chrome, Google Chat, Voice, Purchases, Tasks.
 - **Export repairs your files.** Photos land in `YYYY/MM` folders with dates,

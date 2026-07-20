@@ -357,6 +357,42 @@ fn export_start(
 }
 
 #[tauri::command]
+fn location_summary(state: State<'_, AppState>) -> Result<query::LocSummary, String> {
+    query::loc_summary(&state.conn()?).map_err(err_str)
+}
+
+#[tauri::command]
+fn location_days(state: State<'_, AppState>, ym: String) -> Result<Vec<query::LocDay>, String> {
+    query::loc_days(&state.conn()?, &ym).map_err(err_str)
+}
+
+#[tauri::command]
+fn location_day(state: State<'_, AppState>, day: String) -> Result<query::LocDayDetail, String> {
+    query::loc_day(&state.conn()?, &day).map_err(err_str)
+}
+
+#[tauri::command]
+fn location_heat(
+    state: State<'_, AppState>,
+    zoom: f64,
+    min_lat: f64,
+    min_lon: f64,
+    max_lat: f64,
+    max_lon: f64,
+) -> Result<Vec<query::HeatCell>, String> {
+    query::loc_heat(&state.conn()?, zoom, min_lat, min_lon, max_lat, max_lon).map_err(err_str)
+}
+
+#[tauri::command]
+fn location_places(
+    state: State<'_, AppState>,
+    search: String,
+    limit: i64,
+) -> Result<Vec<query::LocPlace>, String> {
+    query::loc_places(&state.conn()?, &search, limit.min(1000)).map_err(err_str)
+}
+
+#[tauri::command]
 fn save_attachment(
     state: State<'_, AppState>,
     message_id: i64,
@@ -727,6 +763,11 @@ pub fn run() {
             keep_notes,
             history_categories,
             history_page,
+            location_summary,
+            location_days,
+            location_day,
+            location_heat,
+            location_places,
             save_attachment,
             export_start,
             export_last_report,
