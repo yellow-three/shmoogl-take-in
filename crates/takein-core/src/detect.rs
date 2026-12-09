@@ -109,20 +109,66 @@ fn classify(root: &str, files: &[&FRow], pool: &SourcePool) -> Result<String> {
         *ext_counts.entry(ext_of(&f.path)).or_default() += 1;
     }
     let has_ext = |e: &str| ext_counts.get(e).copied().unwrap_or(0);
+    let total = files.len();
+    let vcf = has_ext("vcf");
+    let ics = has_ext("ics");
+    let mbox = has_ext("mbox");
+
+    // Drive-shaped root heuristic (evaluated early so a huge mixed tree is not
+    // hijacked by a stray .vcf/.ics/.mbox living inside it).
+    let non_json = files.iter().filter(|f| ext_of(&f.path) != "json").count();
+    let has_depth = files.iter().any(|f| f.path.matches('/').count() >= 3);
+    let drive_shaped = total >= 20 && non_json * 2 >= total && has_depth;
 
     // ---- Mail: any .mbox file
-    if has_ext("mbox") > 0 {
-        return Ok("mail".into());
+    // A real Gmail export is 1-few mbox files plus a small settings folder.
+    // If the root is huge and mbox is a tiny fraction, it's a Drive/other tree
+    // that happens to contain an mbox — let the Drive heuristic win instead.
+    if mbox > 0 {
+        let mbox_dominates = !drive_shaped || mbox * 5 >= total;
+        if mbox_dominates {
+            return Ok("mail".into());
+        }
     }
 
     // ---- Contacts: .vcf files
-    if has_ext("vcf") > 0 {
-        return Ok("contacts".into());
+    // Drive exports can contain a handful of .vcf files among thousands of
+    // unrelated files, so require dominance. Ignore contact-photo images and
+    // the .json/.html index files Google places next to contacts (see
+    // parsers/contacts.rs and FORMATS.md §5) when measuring dominance.
+    // "Dominates" = vcf files are >= 50% of files excluding those ignorable
+    // sidecar/index/photo files. A tiny root (<=20 files) with any vcf is also
+    // treated as contacts (real Contacts exports are small).
+    if vcf > 0 {
+        let non_ignorable = files
+            .iter()
+            .filter(|f| {
+                !matches!(
+                    ext_of(&f.path).as_str(),
+                    "json" | "html" | "htm" | "jpg" | "jpeg" | "png" | "gif" | "webp"
+                )
+            })
+            .count();
+        let vcf_dominates = (non_ignorable > 0 && vcf * 2 >= non_ignorable) || (total <= 20 && vcf >= 1);
+        let vcf_overrides_drive = !drive_shaped || vcf * 2 >= total;
+        if vcf_dominates && vcf_overrides_drive {
+            return Ok("contacts".into());
+        }
     }
 
     // ---- Calendar: .ics files
-    if has_ext("ics") > 0 {
-        return Ok("calendar".into());
+    // Calendar exports are only .ics files plus maybe a metadata .json. Apply
+    // the same dominance rule so a stray .ics inside Drive doesn't hijack it.
+    if ics > 0 {
+        let non_ignorable = files
+            .iter()
+            .filter(|f| !matches!(ext_of(&f.path).as_str(), "json" | "html" | "htm"))
+            .count();
+        let ics_dominates = (non_ignorable > 0 && ics * 2 >= non_ignorable) || (total <= 20 && ics >= 1);
+        let ics_overrides_drive = !drive_shaped || ics * 2 >= total;
+        if ics_dominates && ics_overrides_drive {
+            return Ok("calendar".into());
+        }
     }
 
     // ---- My Activity: stable leaf name MyActivity.html / MyActivity.json
@@ -293,14 +339,125 @@ fn classify(root: &str, files: &[&FRow], pool: &SourcePool) -> Result<String> {
     }
 
     // ---- Drive-ish: a large tree of ordinary user files (docs, images, etc.)
-    // Heuristic: many files, mostly not json, nested folders.
-    let non_json = files.iter().filter(|f| ext_of(&f.path) != "json").count();
-    if files.len() >= 20 && non_json * 2 >= files.len() {
-        let has_depth = files.iter().any(|f| f.path.matches('/').count() >= 3);
-        if has_depth {
-            return Ok("drive".into());
-        }
+    // Heuristic: many files, mostly not json, nested folders. (Computed above
+    // too, so stray vcf/ics/mbox in a Drive tree don't hijack it.)
+    if drive_shaped {
+        return Ok("drive".into());
     }
     let _ = root;
     Ok("other".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(path: &str) -> FRow {
+        FRow {
+            archive_id: 1,
+            path: path.to_string(),
+            size: 100,
+        }
+    }
+
+    fn classify_paths(paths: &[&str]) -> String {
+        let rows: Vec<FRow> = paths.iter().map(|p| f(p)).collect();
+        let refs: Vec<&FRow> = rows.iter().collect();
+        let pool = SourcePool::new();
+        classify("Takeout/Root", &refs, &pool).unwrap()
+    }
+
+    #[test]
+    fn drive_with_scattered_vcf_and_ics_is_drive() {
+        // A big Drive tree can contain a few contacts/calendars among thousands
+        // of ordinary files; those must not hijack the whole export.
+        let mut paths: Vec<String> = (0..190)
+            .map(|i| format!("Takeout/Drive/docs/folder{i}/file{i}.pdf"))
+            .collect();
+        paths.extend((0..6).map(|i| format!("Takeout/Drive/src/app{i}.js")));
+        paths.extend((0..2).map(|i| format!("Takeout/Drive/misc/person{i}.vcf")));
+        paths.push("Takeout/Drive/misc/meeting.ics".to_string());
+        let refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+        assert_eq!(classify_paths(&refs), "drive");
+    }
+
+    #[test]
+    fn contacts_root_is_contacts() {
+        let paths = vec![
+            "Takeout/Contacts/My Contacts/My Contacts.vcf",
+            "Takeout/Kişiler/Tüm kişiler/Tüm kişiler.vcf",
+            "Takeout/Contacts/My Contacts/John Doe.jpg",
+            "Takeout/Contacts/My Contacts/Jane Doe.jpg",
+        ];
+        assert_eq!(classify_paths(&paths), "contacts");
+    }
+
+    #[test]
+    fn calendar_root_is_calendar() {
+        let paths = vec![
+            "Takeout/Calendar/Work.ics",
+            "Takeout/Calendar/Personal.ics",
+            "Takeout/Calendar/metadata.json",
+        ];
+        assert_eq!(classify_paths(&paths), "calendar");
+    }
+
+    #[test]
+    fn mail_mbox_still_detected() {
+        let paths = vec![
+            "Takeout/Mail/All mail Including Spam and Trash.mbox",
+        ];
+        assert_eq!(classify_paths(&paths), "mail");
+    }
+
+    #[test]
+    fn keep_detection_unchanged() {
+        // keep needs the content sniff; this synthetic shape (no real json content)
+        // won't match keep, but it must not be misclassified as contacts/calendar/drive.
+        let paths = vec![
+            "Takeout/Keep/note.json",
+            "Takeout/Keep/note.html",
+        ];
+        // Without real content sniff it falls through to "other" (same as before).
+        assert_eq!(classify_paths(&paths), "other");
+    }
+
+    #[test]
+    fn real_drive_shape_with_many_source_files_is_drive() {
+        // Real Drive: ~25k .php, 11k .js, 4k .svg, 1.6k .json, 1.5k .ts etc.
+        // Scaled down but same proportions; must still be drive.
+        let mut paths: Vec<String> = Vec::new();
+        for i in 0..250 { paths.push(format!("Takeout/Drive/proj/src/file{i}.php")); }
+        for i in 0..110 { paths.push(format!("Takeout/Drive/proj/src/file{i}.js")); }
+        for i in 0..40 { paths.push(format!("Takeout/Drive/proj/assets/icon{i}.svg")); }
+        for i in 0..16 { paths.push(format!("Takeout/Drive/proj/data/file{i}.json")); }
+        for i in 0..15 { paths.push(format!("Takeout/Drive/proj/src/file{i}.ts")); }
+        // a couple of stray contact/calendar files inside the drive
+        paths.push("Takeout/Drive/old/backup.vcf".to_string());
+        paths.push("Takeout/Drive/old/cal.ics".to_string());
+        let refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+        assert_eq!(classify_paths(&refs), "drive");
+    }
+
+    #[test]
+    fn drive_with_single_mbox_is_still_drive() {
+        let mut paths: Vec<String> = (0..120)
+            .map(|i| format!("Takeout/Drive/docs/file{i}.pdf"))
+            .collect();
+        paths.push("Takeout/Drive/archive/old.mbox".to_string());
+        let refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+        assert_eq!(classify_paths(&refs), "drive");
+    }
+
+    #[test]
+    fn small_contacts_with_photos_and_json_is_contacts() {
+        // Contacts exports have vcf + photo jpgs + maybe html/json index files.
+        let paths = vec![
+            "Takeout/Contacts/All Contacts/All Contacts.vcf",
+            "Takeout/Contacts/All Contacts/John.jpg",
+            "Takeout/Contacts/All Contacts/Jane.png",
+            "Takeout/Contacts/index.html",
+        ];
+        assert_eq!(classify_paths(&paths), "contacts");
+    }
 }
