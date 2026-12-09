@@ -920,7 +920,7 @@ mod tests {
             let pool = SourcePool::new();
             pool.register(
                 archive_id,
-                dir.path().to_path_buf(),
+                dir.path().join("Takeout"),
                 crate::source::ArchiveKind::Dir,
             );
             Self {

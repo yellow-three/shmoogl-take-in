@@ -412,7 +412,7 @@ mod tests {
             let pool = SourcePool::new();
             pool.register(
                 archive_id,
-                dir.path().to_path_buf(),
+                dir.path().join("Takeout"),
                 ArchiveKind::Dir,
             );
             Self {
