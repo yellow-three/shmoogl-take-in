@@ -641,7 +641,10 @@ fn seekable_path_for(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if kind == "dir" {
-        return Ok((PathBuf::from(archive_path).join(entry_path), 0));
+        return Ok((
+            takein_core::source::dir_entry_path(std::path::Path::new(&archive_path), entry_path),
+            0,
+        ));
     }
     let src = pool.get(archive_id)?;
     let (compression, data_start, _) = {
