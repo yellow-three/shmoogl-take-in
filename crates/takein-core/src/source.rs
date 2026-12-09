@@ -43,8 +43,10 @@ pub struct DiscoveredArchive {
 }
 
 /// Find Takeout archives in a user-chosen folder: takeout-*.zip / *.zip parts,
-/// plus extracted folders (a dir containing a `Takeout`-like root or
-/// `archive_browser.html`).
+/// plus extracted folders (a dir that is, or contains, an extracted Takeout
+/// root). The extracted root is recognised structurally — `archive_browser.html`
+/// is missing from plenty of real exports, so its presence is a bonus, not a
+/// requirement.
 pub fn discover(dir: &Path) -> Result<Vec<DiscoveredArchive>> {
     let mut found = Vec::new();
     let rd = std::fs::read_dir(dir)
@@ -74,45 +76,209 @@ pub fn discover(dir: &Path) -> Result<Vec<DiscoveredArchive>> {
             subdirs.push(p);
         }
     }
-    // Extracted-folder support: a subdir that looks like an extracted Takeout.
-    for p in subdirs {
-        if looks_like_takeout_dir(&p) {
-            let size = 0; // computed during scan
-            found.push(DiscoveredArchive {
-                path: p,
-                kind: ArchiveKind::Dir,
-                size,
-                mtime: None,
-            });
+    // Extracted-folder support. A child that clearly holds a Takeout service
+    // (mail/contacts/calendar) means the chosen folder is just its parent, so
+    // root there. Otherwise the chosen folder wins if it is itself a root:
+    // scanning its service dirs as separate roots would misname every service.
+    // Last, accept photos-only roots one level down (or inside an extraction
+    // wrapper folder). Zips found above stay in the corpus too, so a folder
+    // holding both is fully indexed.
+    let mut dir_roots: Vec<PathBuf> = Vec::new();
+    if looks_like_takeout_dir(dir) && has_non_media_below(dir) {
+        // Unambiguous root: don't let a nested service folder (or a photos
+        // year folder) be mistaken for it.
+        dir_roots.push(dir.to_path_buf());
+    } else {
+        let child_roots: Vec<PathBuf> = subdirs
+            .iter()
+            .filter_map(|p| takeout_root_within(p))
+            .filter(|root| has_non_media_below(root))
+            .collect();
+        if !child_roots.is_empty() {
+            dir_roots = child_roots;
+        } else if looks_like_takeout_dir(dir) {
+            // Photos-only export: accept the chosen folder on its own.
+            dir_roots.push(dir.to_path_buf());
+        } else {
+            dir_roots.extend(subdirs.iter().filter_map(|p| takeout_root_within(p)));
         }
     }
-    // The chosen folder itself may be an extracted Takeout root.
-    if found.is_empty() && looks_like_takeout_dir(dir) {
+    for path in dir_roots {
         found.push(DiscoveredArchive {
-            path: dir.to_path_buf(),
+            path,
             kind: ArchiveKind::Dir,
-            size: 0,
+            size: 0, // computed during scan
             mtime: None,
         });
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
+    found.dedup_by(|a, b| a.path == b.path);
     Ok(found)
 }
 
+/// Discovery must never walk a whole tree: everything here is a bounded peek.
+const MAX_DISCOVERY_ENTRIES: usize = 256;
+const MAX_SERVICE_DIRS: usize = 32;
+const MAX_SIGNATURE_FILES: usize = 256;
+const MAX_NESTED_DIRS: usize = 8;
+
+/// `p` itself is an extracted Takeout root, or holds one directly below it.
+fn takeout_root_within(p: &Path) -> Option<PathBuf> {
+    if looks_like_takeout_dir(p) {
+        return Some(p.to_path_buf());
+    }
+    let rd = std::fs::read_dir(p).ok()?;
+    for e in rd.flatten().take(MAX_DISCOVERY_ENTRIES) {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() && !ft.is_symlink() && looks_like_takeout_dir(&e.path()) {
+            return Some(e.path());
+        }
+    }
+    None
+}
+
+/// Structural Takeout-root test. Names are localized per account language, so
+/// the only signals used are the (optional) `archive_browser.html` marker and
+/// file shapes: an export root holds at least two service folders, at least
+/// one of which carries a known Takeout signature (mail/contacts/calendar file,
+/// or a photo/video with a JSON sidecar).
 fn looks_like_takeout_dir(p: &Path) -> bool {
-    // Structural, not name-based: an archive_browser.html at any of the first
-    // two levels, or a child dir which itself holds multiple service-like dirs.
     if p.join("archive_browser.html").exists() {
         return true;
     }
-    if let Ok(rd) = std::fs::read_dir(p) {
-        for e in rd.flatten() {
-            if e.path().join("archive_browser.html").exists() {
-                return true;
+    let Ok(rd) = std::fs::read_dir(p) else {
+        return false;
+    };
+    let mut service_dirs = Vec::new();
+    for e in rd.flatten().take(MAX_DISCOVERY_ENTRIES) {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() && !ft.is_symlink() {
+            service_dirs.push(e.path());
+            if service_dirs.len() >= MAX_SERVICE_DIRS {
+                break;
             }
         }
     }
+    if service_dirs.len() < 2 {
+        return false;
+    }
+    service_dirs
+        .iter()
+        .any(|d| has_direct_signature(d) || has_nested_photo_signature(d))
+}
+
+/// Signature files directly inside a service folder. `non_media` also accepts
+/// mail/contacts/calendar files; the nested photo check below must not, or a
+/// wrapper folder holding `Takeout/Mail/` would look like a root itself.
+fn has_signature(dir: &Path, non_media: bool) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut media = Vec::new();
+    let mut jsons = Vec::new();
+    for (i, e) in rd.flatten().enumerate() {
+        if i >= MAX_SIGNATURE_FILES {
+            break;
+        }
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if non_media {
+            match name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("") {
+                "mbox" | "vcf" | "ics" => return true,
+                _ => {}
+            }
+        }
+        if is_media_ext(&name) {
+            media.push(name);
+        } else if name.ends_with(".json") {
+            jsons.push(name);
+        }
+    }
+    media_has_json_sidecar(&media, &jsons)
+}
+
+fn has_direct_signature(dir: &Path) -> bool {
+    has_signature(dir, true)
+}
+
+/// Photos nest media under year folders, so one bounded level deeper.
+fn has_nested_photo_signature(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut checked = 0;
+    for e in rd.flatten() {
+        if checked >= MAX_NESTED_DIRS {
+            break;
+        }
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        checked += 1;
+        if has_signature(&e.path(), false) {
+            return true;
+        }
+    }
     false
+}
+
+/// A folder clearly *is* a Takeout root when one of its service dirs holds a
+/// non-photo signature directly. Used to prefer `Takeout/` over the folder
+/// above it (e.g. a home dir that also contains photo backups with sidecars).
+fn has_non_media_below(p: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(p) else {
+        return false;
+    };
+    for (i, e) in rd.flatten().enumerate() {
+        if i >= MAX_SERVICE_DIRS {
+            break;
+        }
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() && !ft.is_symlink() && has_non_media_file(&e.path()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_non_media_file(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for (i, e) in rd.flatten().enumerate() {
+        if i >= MAX_SIGNATURE_FILES {
+            break;
+        }
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or(""),
+            "mbox" | "vcf" | "ics"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn media_has_json_sidecar(media: &[String], jsons: &[String]) -> bool {
+    media.iter().any(|m| {
+        let stem = m.rsplit_once('.').map(|(s, _)| s).unwrap_or(m);
+        jsons.iter().any(|j| {
+            // IMG_1.jpg.json, IMG_1.jpg.supplemental-metadata.json, IMG_1.json,
+            // and the truncated sidecar names Google ships after ~46 chars.
+            j == &format!("{m}.json")
+                || j == &format!("{stem}.json")
+                || j.starts_with(&format!("{m}."))
+        })
+    })
 }
 
 fn mtime_of(md: &std::fs::Metadata) -> Option<i64> {
@@ -138,8 +304,26 @@ pub enum Source {
         name_index: HashMap<String, usize>,
     },
     Dir {
+        /// Base folder entry paths are relative to: the parent of the extracted
+        /// Takeout root, so entries keep the same `Takeout/<Service>/…` shape
+        /// they have inside a zip.
         root: PathBuf,
+        /// The extracted Takeout root itself; enumeration starts here.
+        start: PathBuf,
     },
+}
+
+/// Base folder a Dir archive's entry paths are relative to.
+fn dir_entry_base(archive_root: &Path) -> &Path {
+    archive_root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// On-disk path of an entry inside an extracted-dir archive.
+pub fn dir_entry_path(archive_root: &Path, entry_path: &str) -> PathBuf {
+    dir_entry_base(archive_root).join(entry_path)
 }
 
 impl Source {
@@ -163,7 +347,8 @@ impl Source {
                 })
             }
             ArchiveKind::Dir => Ok(Source::Dir {
-                root: path.to_path_buf(),
+                root: dir_entry_base(path).to_path_buf(),
+                start: path.to_path_buf(),
             }),
         }
     }
@@ -193,9 +378,9 @@ impl Source {
                 }
                 Ok(out)
             }
-            Source::Dir { root } => {
+            Source::Dir { root, start } => {
                 let mut out = Vec::new();
-                walk_dir(root, root, &mut out)?;
+                walk_dir(root, start, &mut out)?;
                 Ok(out)
             }
         }
@@ -218,7 +403,7 @@ impl Source {
                 f.read_to_end(&mut buf)?;
                 Ok(buf)
             }
-            Source::Dir { root } => {
+            Source::Dir { root, .. } => {
                 let p = root.join(entry_path);
                 Ok(std::fs::read(&p)
                     .with_context(|| format!("cannot read {}", p.display()))?)
@@ -241,7 +426,7 @@ impl Source {
                 handle.read_to_end(&mut buf)?;
                 Ok(buf)
             }
-            Source::Dir { root } => {
+            Source::Dir { root, .. } => {
                 let p = root.join(entry_path);
                 let f = File::open(&p)?;
                 let mut buf = Vec::with_capacity(limit.min(64 * 1024));
@@ -267,7 +452,7 @@ impl Source {
                 let mut zf = archive.by_index(idx)?;
                 f(&mut zf)
             }
-            Source::Dir { root } => {
+            Source::Dir { root, .. } => {
                 let p = root.join(entry_path);
                 let mut file = BufReader::new(File::open(&p)?);
                 f(&mut file)
@@ -478,5 +663,231 @@ pub fn unsupported_archive_note(dir: &Path) -> Option<String> {
         ))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write(path: &Path, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn entry_paths(archive: &Path, kind: ArchiveKind) -> Vec<String> {
+        let mut src = Source::open(archive, kind).unwrap();
+        let mut paths: Vec<String> = src
+            .entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| !e.is_dir)
+            .map(|e| e.path)
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    /// Small synthetic export: one mail and one contacts service.
+    fn english_export(root: &Path) {
+        write(
+            &root.join("Takeout/Mail/All mail.mbox"),
+            b"From a@example.com Thu Jan 01 00:00:00 2015\r\nSubject: Hi\r\n\r\nBody\r\n",
+        );
+        write(
+            &root.join("Takeout/Contacts/contacts.vcf"),
+            b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Test Person\r\nEND:VCARD\r\n",
+        );
+    }
+
+    #[test]
+    fn detects_parent_of_takeout_without_archive_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let export = tmp.path().join("export");
+        english_export(&export);
+
+        let found = discover(&export).unwrap();
+
+        assert_eq!(found.len(), 1, "found: {found:?}");
+        assert_eq!(found[0].kind, ArchiveKind::Dir);
+        assert_eq!(found[0].path, export.join("Takeout"));
+    }
+
+    #[test]
+    fn detects_takeout_folder_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let export = tmp.path().join("export");
+        english_export(&export);
+
+        let found = discover(&export.join("Takeout")).unwrap();
+
+        assert_eq!(found.len(), 1, "found: {found:?}");
+        assert_eq!(found[0].kind, ArchiveKind::Dir);
+        assert_eq!(found[0].path, export.join("Takeout"));
+    }
+
+    #[test]
+    fn turkish_names_and_photo_sidecars_are_structural() {
+        let tmp = tempfile::tempdir().unwrap();
+        let export = tmp.path().join("export");
+        write(
+            &export.join("Takeout/Posta/All mail.mbox"),
+            b"From a@example.com Thu Jan 01 00:00:00 2015\r\n\r\nBody\r\n",
+        );
+        write(
+            &export.join("Takeout/Kişiler/contacts.vcf"),
+            b"BEGIN:VCARD\r\nEND:VCARD\r\n",
+        );
+        write(
+            &export.join("Takeout/Google Fotoğraflar/2020/IMG_1.jpg"),
+            b"\xff\xd8\xff\xe0",
+        );
+        write(
+            &export.join("Takeout/Google Fotoğraflar/2020/IMG_1.jpg.json"),
+            b"{\"photoTakenTime\":{\"timestamp\":\"1577836800\"}}",
+        );
+
+        let found = discover(&export).unwrap();
+
+        assert_eq!(found.len(), 1, "found: {found:?}");
+        assert_eq!(found[0].path, export.join("Takeout"));
+    }
+
+    #[test]
+    fn photos_nested_in_year_folders_are_a_signature() {
+        let tmp = tempfile::tempdir().unwrap();
+        let export = tmp.path().join("export");
+        write(
+            &export.join("Takeout/Google Fotoğraflar/2020/IMG_1.jpg"),
+            b"\xff\xd8\xff\xe0",
+        );
+        write(
+            &export.join("Takeout/Google Fotoğraflar/2020/IMG_1.jpg.supplemental-metadata.json"),
+            b"{\"photoTakenTime\":{\"timestamp\":\"1577836800\"}}",
+        );
+        write(&export.join("Takeout/Drive/notes.txt"), b"hello");
+
+        let found = discover(&export).unwrap();
+
+        assert_eq!(found.len(), 1, "found: {found:?}");
+        assert_eq!(found[0].path, export.join("Takeout"));
+    }
+
+    #[test]
+    fn dir_entry_paths_keep_zip_shape_with_or_without_archive_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plain = tmp.path().join("plain");
+        let marked = tmp.path().join("marked");
+        english_export(&plain);
+        english_export(&marked);
+        write(
+            &marked.join("Takeout/archive_browser.html"),
+            b"<html></html>",
+        );
+
+        let plain_paths = entry_paths(&plain.join("Takeout"), ArchiveKind::Dir);
+        let marked_paths = entry_paths(&marked.join("Takeout"), ArchiveKind::Dir);
+
+        let expected = vec![
+            "Takeout/Contacts/contacts.vcf".to_string(),
+            "Takeout/Mail/All mail.mbox".to_string(),
+        ];
+        assert_eq!(plain_paths, expected);
+        let marked_service: Vec<&String> = marked_paths
+            .iter()
+            .filter(|p| !p.ends_with("archive_browser.html"))
+            .collect();
+        assert_eq!(marked_service, plain_paths.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn extracted_entry_paths_match_a_zip_of_the_same_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        let export = tmp.path().join("export");
+        english_export(&export);
+        let zip_path = tmp.path().join("takeout-20240101T000000Z-001.zip");
+        {
+            use std::io::Write;
+            let mut w = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            for rel in [
+                "Takeout/Mail/All mail.mbox",
+                "Takeout/Contacts/contacts.vcf",
+            ] {
+                w.start_file(rel, opts).unwrap();
+                w.write_all(b"data").unwrap();
+            }
+            w.finish().unwrap();
+        }
+
+        let found = discover(tmp.path()).unwrap();
+
+        assert_eq!(found.len(), 2, "found: {found:?}");
+        let zip = found.iter().find(|a| a.kind == ArchiveKind::Zip).unwrap();
+        let dir = found.iter().find(|a| a.kind == ArchiveKind::Dir).unwrap();
+        assert_eq!(
+            entry_paths(&zip.path, ArchiveKind::Zip),
+            entry_paths(&dir.path, ArchiveKind::Dir)
+        );
+    }
+
+    #[test]
+    fn parent_with_other_folders_roots_at_takeout_not_at_the_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let export = tmp.path().join("export");
+        english_export(&export);
+        write(&export.join("Documents/notes.txt"), b"hello");
+        write(&export.join("Pictures/IMG_1.jpg"), b"\xff\xd8");
+
+        let found = discover(&export).unwrap();
+
+        assert_eq!(found.len(), 1, "found: {found:?}");
+        assert_eq!(found[0].path, export.join("Takeout"));
+    }
+
+    #[test]
+    fn home_folder_with_a_takeout_export_roots_at_the_export() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        english_export(&home);
+        // A phone-photo backup also lives here; its sidecars must not make the
+        // whole home dir look like a Takeout root.
+        write(&home.join("Pictures/IMG_9.jpg"), b"\xff\xd8");
+        write(&home.join("Pictures/IMG_9.jpg.json"), b"{}");
+
+        let found = discover(&home).unwrap();
+
+        assert_eq!(found.len(), 1, "found: {found:?}");
+        assert_eq!(found[0].path, home.join("Takeout"));
+    }
+
+    #[test]
+    fn plain_home_folder_is_not_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        write(&home.join("Documents/notes.txt"), b"hello");
+        write(&home.join("Pictures/IMG_1.jpg"), b"\xff\xd8");
+        write(&home.join("Pictures/Trip/IMG_2.jpg"), b"\xff\xd8");
+        write(&home.join("Downloads/report.pdf"), b"%PDF");
+
+        assert!(discover(&home).unwrap().is_empty());
+    }
+
+    #[test]
+    fn folder_with_zips_still_returns_zips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("zips");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("takeout-20240101T000000Z-001.zip"),
+            b"not a real zip",
+        )
+        .unwrap();
+
+        let found = discover(&src).unwrap();
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, ArchiveKind::Zip);
     }
 }

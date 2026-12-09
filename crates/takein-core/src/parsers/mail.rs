@@ -414,7 +414,7 @@ pub fn read_message_bytes(
         )?;
     let _ = archive_id;
     if kind == "dir" {
-        let p = std::path::Path::new(&archive_path).join(&entry_path);
+        let p = crate::source::dir_entry_path(std::path::Path::new(&archive_path), &entry_path);
         return crate::source::read_file_range(&p, offset as u64, len as u64);
     }
     let base = direct_base.unwrap_or(0) as u64;
