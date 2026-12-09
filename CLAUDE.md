@@ -138,8 +138,12 @@ never by title.
 - Parse defensively: BOM-strip every text file (`util::strip_bom`), accept
   both `2024:04:28` and `2024-04-28` EXIF datetime forms (kamadak's
   display_value uses dashes), treat 1980 zip mtimes as "no date".
-- My Activity HTML dates carry US tz abbreviations (`util::tz_offset_secs`);
-  Chat dates are "Monday, December 19, 2022 at 10:46:31 PM UTC".
+- My Activity / YouTube History HTML is fully localized: dates
+  (`11 Ara 2022 18:00:10 GMT+03:00`, `11. Dezember 2022, 18:00:10 MEZ`) and
+  titles that put the link before the verb (`<a>Video</a> izlendi`) — handled
+  by `util::parse_activity_html_date` and line-joining in
+  `parsers/histories.rs`; never key off English leaf names (see `docs/FORMATS.md` §9/§11).
+- Chat dates are "Monday, December 19, 2022 at 10:46:31 PM UTC".
 - Never bulk-edit source files with PowerShell regex (`Get-Content`/`-replace`
   mojibakes UTF-8). Use proper editor tooling or byte-safe .NET IO.
 - `blake3` is pinned to `features=["pure"]` (no MASM on this box); keep it.

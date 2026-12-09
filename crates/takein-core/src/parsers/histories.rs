@@ -40,6 +40,30 @@ fn read_file(pool: &SourcePool, archive_id: i64, path: &str) -> Option<Vec<u8>> 
     Some(util::strip_bom(&bytes).to_vec())
 }
 
+fn read_head(pool: &SourcePool, archive_id: i64, path: &str, limit: usize) -> Option<Vec<u8>> {
+    let src = pool.get(archive_id).ok()?;
+    let mut guard = src.lock().unwrap();
+    let bytes = guard.read_head(path, limit).ok()?;
+    Some(util::strip_bom(&bytes).to_vec())
+}
+
+/// How much of an activity file to read for service/file detection. The first
+/// item starts within a few hundred bytes, so the classes are always here.
+const ACTIVITY_SNIFF_LIMIT: usize = 16 * 1024;
+
+/// Every activity item (My Activity and YouTube history, any language) is a
+/// `div.outer-cell` whose header carries the `mdl-typography--title` class.
+fn is_activity_html(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(bytes);
+    head.contains("outer-cell") && head.contains("mdl-typography--title")
+}
+
+/// JSON era: an array of `{header, title, time, …}` objects.
+fn is_activity_json(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(bytes);
+    head.contains("\"header\"") && head.contains("\"time\"") && head.contains("\"title\"")
+}
+
 struct HistWriter<'a> {
     tx: &'a rusqlite::Transaction<'a>,
     count: i64,
@@ -108,46 +132,49 @@ fn parse_activity_html(html: &str, category: &str, w: &mut HistWriter) -> Result
         });
         let Some(body) = body else { continue };
 
-        let texts: Vec<String> = body.text().map(|t| t.to_string()).collect();
-        // Last text node is the date line.
-        let ts = texts
-            .iter()
-            .rev()
-            .find_map(|t| util::parse_activity_html_date(t.trim()));
-        let link = body.select(&a_sel).next();
-        let url = link.and_then(|a| a.value().attr("href")).map(String::from);
-        let link_text = link.map(|a| a.text().collect::<String>());
-
-        // Title: action prefix + linked text (e.g. "Searched for cats").
-        let action = texts
-            .first()
-            .map(|t| t.trim().to_string())
-            .unwrap_or_default();
-        let title = match (&link_text, action.as_str()) {
-            (Some(lt), a) if !a.is_empty() && !lt.trim().is_empty() => {
-                format!("{} {}", a.trim(), lt.trim())
-            }
-            (Some(lt), _) => lt.trim().to_string(),
-            (None, a) if !a.is_empty() => {
-                // Non-link items: join all but the date line.
-                let mut parts: Vec<&str> = texts
-                    .iter()
-                    .map(|t| t.trim())
-                    .filter(|t| !t.is_empty())
-                    .collect();
-                if ts.is_some() && !parts.is_empty() {
-                    parts.pop();
+        // Text nodes split into lines on <br>. Some languages put the link
+        // first and the verb after it ("<a>Video</a> izlendi"), so joining the
+        // lines (minus the date, which is the last line that parses as one)
+        // avoids the old rule's duplicated/garbled "Video Video" titles.
+        let mut lines: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for node in body.descendants() {
+            match node.value() {
+                scraper::node::Node::Text(t) => current.push_str(t),
+                scraper::node::Node::Element(e) if e.name() == "br" => {
+                    lines.push(std::mem::take(&mut current));
                 }
-                parts.join(" ")
+                _ => {}
             }
-            _ => continue,
-        };
-        if title.trim().is_empty() {
+        }
+        lines.push(current);
+        let lines: Vec<String> = lines
+            .into_iter()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|l| !l.is_empty())
+            .collect();
+        let date_idx = lines
+            .iter()
+            .rposition(|l| util::parse_activity_html_date(l).is_some());
+        let ts = date_idx.and_then(|i| util::parse_activity_html_date(&lines[i]));
+        let title = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != date_idx)
+            .map(|(_, l)| l.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let title = title.trim();
+        if title.is_empty() {
             continue;
         }
         // Google redirect wrapper: unwrap https://www.google.com/url?q=…
-        let url = url.map(|u| unwrap_google_redirect(&u));
-        w.write(category, ts, title.trim(), url.as_deref(), None, None, None)?;
+        let url = body
+            .select(&a_sel)
+            .next()
+            .and_then(|a| a.value().attr("href"))
+            .map(unwrap_google_redirect);
+        w.write(category, ts, title, url.as_deref(), None, None, None)?;
         n += 1;
     }
     Ok(n)
@@ -201,8 +228,24 @@ pub fn parse_my_activity(
     rep: &Reporter,
     svc: &ServiceCtx,
 ) -> Result<()> {
-    let html_files = files_under(conn, &svc.root_path, "myactivity.html")?;
-    let json_files = files_under(conn, &svc.root_path, "myactivity.json")?;
+    // Product files are named per language ("MyActivity.html" / "Etkinliğim.html"),
+    // so pick them by the shared item markup instead of by leaf name.
+    let mut html_files: Vec<(i64, i64, String, i64)> = Vec::new();
+    for row in files_under(conn, &svc.root_path, ".html")? {
+        if read_head(pool, row.1, &row.2, ACTIVITY_SNIFF_LIMIT)
+            .is_some_and(|h| is_activity_html(&h))
+        {
+            html_files.push(row);
+        }
+    }
+    let mut json_files: Vec<(i64, i64, String, i64)> = Vec::new();
+    for row in files_under(conn, &svc.root_path, ".json")? {
+        if read_head(pool, row.1, &row.2, ACTIVITY_SNIFF_LIMIT)
+            .is_some_and(|h| is_activity_json(&h))
+        {
+            json_files.push(row);
+        }
+    }
     let total = (html_files.len() + json_files.len()) as u64;
     let mut done = 0u64;
     let mut total_size = 0i64;
@@ -350,6 +393,66 @@ pub fn parse_chrome(
 
 // ============================== YouTube ==============================
 
+/// Watch vs search is decided by the item links themselves; the majority wins
+/// (search history links to `/results?search_query=`, watch history to
+/// `/watch?v=`).
+fn youtube_category(text: &str) -> Option<&'static str> {
+    let watch = text.matches("/watch?v=").count();
+    let search = text.matches("results?search_query=").count();
+    if watch == 0 && search == 0 {
+        return None;
+    }
+    Some(if search > watch {
+        "youtube_search"
+    } else {
+        "youtube_watch"
+    })
+}
+
+/// Column layout of a subscriptions CSV. Headers are localized too, so when
+/// they are unrecognised fall back to the English export's positions
+/// (id, url, title) — only for the small, unambiguous 3-column shape and only
+/// when a YouTube channel URL corroborates it (comment exports are wide).
+fn subscriptions_layout(bytes: &[u8]) -> Option<(usize, usize, usize)> {
+    let mut rdr = csv::ReaderBuilder::new()
+        .flexible(true)
+        .from_reader(bytes);
+    let headers = rdr.headers().ok()?.clone();
+    if headers.len() < 2 || headers.len() > 4 {
+        return None;
+    }
+    let lower: Vec<String> = headers.iter().map(|h| h.trim().to_lowercase()).collect();
+    let english = lower.iter().any(|h| h.contains("channel") || h.contains("kanal"))
+        && lower.iter().any(|h| h.contains("url"));
+    let has_channel_url = rdr.records().flatten().take(3).any(|rec| {
+        rec.iter().any(|c| {
+            c.contains("youtube.com/channel")
+                || c.contains("youtube.com/@")
+                || c.contains("youtube.com/user")
+        })
+    });
+    if !english && !has_channel_url {
+        return None;
+    }
+    let last = headers.len() - 1;
+    let url_idx = lower
+        .iter()
+        .position(|h| h.contains("url"))
+        .unwrap_or(1)
+        .min(last);
+    let id_idx = lower
+        .iter()
+        .position(|h| h.contains("id"))
+        .unwrap_or(0)
+        .min(last);
+    let title_idx = lower
+        .iter()
+        .position(|h| h.contains("title"))
+        .unwrap_or(2)
+        .min(last);
+    Some((id_idx, url_idx, title_idx))
+}
+
 pub fn parse_youtube(
     conn: &mut Connection,
     pool: &SourcePool,
@@ -364,40 +467,47 @@ pub fn parse_youtube(
     let (count, dmin, dmax) = {
         let mut w = HistWriter::new(&tx);
         for (_fid, archive_id, path, size) in &all {
-            let l = leaf_of(path).to_ascii_lowercase();
             total_size += size;
-            let cat = match l.as_str() {
-                "watch-history.json" | "watch-history.html" => "youtube_watch",
-                "search-history.json" | "search-history.html" => "youtube_search",
-                "subscriptions.csv" => "youtube_subscriptions",
-                _ => continue,
-            };
+            let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
             let Some(bytes) = read_file(pool, *archive_id, path) else { continue };
-            if l.ends_with(".json") {
-                parse_activity_json(&bytes, cat, &mut w)?;
-            } else if l.ends_with(".html") {
-                let html = String::from_utf8_lossy(&bytes);
-                parse_activity_html(&html, cat, &mut w)?;
-            } else if l.ends_with(".csv") {
-                let mut rdr = csv::ReaderBuilder::new()
-                    .flexible(true)
-                    .from_reader(bytes.as_slice());
-                let headers = rdr.headers().cloned().unwrap_or_default();
-                let title_idx = headers
-                    .iter()
-                    .position(|h| h.to_ascii_lowercase().contains("title"))
-                    .unwrap_or(2);
-                let url_idx = headers
-                    .iter()
-                    .position(|h| h.to_ascii_lowercase().contains("url"))
-                    .unwrap_or(1);
-                for rec in rdr.records().flatten() {
-                    let title = rec.get(title_idx).unwrap_or("");
-                    let url = rec.get(url_idx);
-                    if !title.is_empty() {
-                        w.write(cat, None, title, url, None, None, None)?;
+            match ext.as_str() {
+                "json" => {
+                    if !is_activity_json(&bytes) {
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&bytes);
+                    let Some(cat) = youtube_category(&text) else {
+                        continue;
+                    };
+                    parse_activity_json(&bytes, cat, &mut w)?;
+                }
+                "html" | "htm" => {
+                    if !is_activity_html(&bytes) {
+                        continue;
+                    }
+                    let html = String::from_utf8_lossy(&bytes);
+                    let Some(cat) = youtube_category(&html) else {
+                        continue;
+                    };
+                    parse_activity_html(&html, cat, &mut w)?;
+                }
+                "csv" => {
+                    let Some((_id_idx, url_idx, title_idx)) = subscriptions_layout(&bytes) else {
+                        continue;
+                    };
+                    let mut rdr = csv::ReaderBuilder::new()
+                        .flexible(true)
+                        .from_reader(bytes.as_slice());
+                    let _ = rdr.headers();
+                    for rec in rdr.records().flatten() {
+                        let title = rec.get(title_idx).unwrap_or("");
+                        let url = rec.get(url_idx);
+                        if !title.is_empty() {
+                            w.write("youtube_subscriptions", None, title, url, None, None, None)?;
+                        }
                     }
                 }
+                _ => {}
             }
         }
         (w.count, w.dmin, w.dmax)
@@ -778,5 +888,273 @@ mod tests {
             unwrap_google_redirect("https://www.google.com/url?q=https://example.com/a%20b&usg=x"),
             "https://example.com/a b"
         );
+    }
+
+    // ---- End-to-end parser fixtures: taken from localized Takeout exports,
+    // all names/titles invented. Files are written to a temp dir and indexed
+    // exactly like the ingest does, so file selection itself is covered.
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        conn: Connection,
+        pool: SourcePool,
+        archive_id: i64,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let conn = Connection::open_in_memory().unwrap();
+            crate::db::init_schema(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO archives(path, kind, size, mtime, status)
+                 VALUES ('fixture', 'dir', 0, NULL, 'scanned')",
+                [],
+            )
+            .unwrap();
+            let archive_id = conn.last_insert_rowid();
+            let pool = SourcePool::new();
+            pool.register(
+                archive_id,
+                dir.path().to_path_buf(),
+                crate::source::ArchiveKind::Dir,
+            );
+            Self {
+                dir,
+                conn,
+                pool,
+                archive_id,
+            }
+        }
+
+        fn add(&self, path: &str, body: &str) {
+            let p = self.dir.path().join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+            self.conn
+                .execute(
+                    "INSERT INTO files(archive_id, entry_path, size, is_dir)
+                     VALUES (?1, ?2, ?3, 0)",
+                    params![self.archive_id, path, body.len() as i64],
+                )
+                .unwrap();
+        }
+
+        fn service(&self, kind: &str, root: &str) -> ServiceCtx {
+            self.conn
+                .execute(
+                    "INSERT INTO services(kind, root_path, display_name) VALUES (?1, ?2, ?3)",
+                    params![kind, root, "YouTube"],
+                )
+                .unwrap();
+            ServiceCtx {
+                service_id: self.conn.last_insert_rowid(),
+                root_path: root.to_string(),
+                display_name: "YouTube".into(),
+            }
+        }
+
+        fn rows(&self) -> Vec<(String, Option<i64>, String, Option<String>)> {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT category, ts, title, url FROM history_items ORDER BY id")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .flatten()
+                .collect()
+        }
+    }
+
+    /// One My Activity / YouTube item, identical in every language.
+    fn item(title: &str, body: &str) -> String {
+        format!(
+            r#"<div class="outer-cell mdl-cell mdl-cell--12-col mdl-shadow--2dp"><div class="mdl-grid">
+  <div class="header-cell mdl-cell mdl-cell--12-col"><p class="mdl-typography--title">{title}<br></p></div>
+  <div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">{body}<br></div>
+  <div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1 mdl-typography--text-right"></div>
+  <div class="content-cell mdl-cell mdl-cell--12-col mdl-typography--caption"><b>Products:</b><br>{title}<br></div>
+</div></div>"#
+        )
+    }
+
+    #[test]
+    fn turkish_youtube_history_parses_by_content() {
+        // Turkish leaves: "geçmiş" = history, "izleme geçmişi" = watch history,
+        // "arama geçmişi" = search history, "abonelikler" = subscriptions.
+        let watch_html = format!(
+            "<html><body>{}{}{}</body></html>",
+            item(
+                "YouTube",
+                r#"<a href="https://www.youtube.com/watch?v=aaa111">Deniz Kenarında</a> izlendi<br><a href="https://www.youtube.com/channel/UCaaaa">Kanal Alfa</a><br>11 Ara 2022 18:00:10 GMT+03:00"#
+            ),
+            item(
+                "YouTube",
+                r#"<a href="https://www.youtube.com/watch?v=bbb222">Küçük Kedi</a> izlendi<br>12 Ara 2022 21:30:00 GMT+03:00"#
+            ),
+            item(
+                "YouTube",
+                r#"<a href="https://www.youtube.com/watch?v=ccc333">Yıldızlı Gece</a> izlendi<br><a href="https://www.youtube.com/channel/UCcccc">Kanal Gama</a><br>13 Ara 2022 08:05:42 GMT+03:00"#
+            ),
+        );
+        let search_html = format!(
+            "<html><body>{}{}</body></html>",
+            item(
+                "YouTube",
+                r#"<a href="https://www.youtube.com/results?search_query=deniz+manzaras%C4%B1">deniz manzarası</a> arandı<br>11 Ara 2022 18:00:10 GMT+03:00"#
+            ),
+            item(
+                "YouTube",
+                r#"<a href="https://www.youtube.com/results?search_query=kedi+videosu">kedi videosu</a> arandı<br>14 Ara 2022 09:15:00 GMT+03:00"#
+            ),
+        );
+        let subs = "Kanal Kimliği,Kanal URL'si,Kanal Başlığı\nUCaaaa,https://www.youtube.com/channel/UCaaaa,Kanal Alfa\nUCcccc,https://www.youtube.com/channel/UCcccc,Kanal Gama\n";
+
+        let mut fx = Fixture::new();
+        fx.add(
+            "Takeout/YouTube ve YouTube Music/geçmiş/izleme geçmişi.html",
+            &watch_html,
+        );
+        fx.add(
+            "Takeout/YouTube ve YouTube Music/geçmiş/arama geçmişi.html",
+            &search_html,
+        );
+        fx.add(
+            "Takeout/YouTube ve YouTube Music/abonelikler/abonelikler.csv",
+            subs,
+        );
+        let svc = fx.service("youtube", "Takeout/YouTube ve YouTube Music");
+        parse_youtube(&mut fx.conn, &fx.pool, &Reporter::silent(), &svc).unwrap();
+
+        let rows = fx.rows();
+        assert_eq!(rows.len(), 7);
+
+        let watch_rows: Vec<_> = rows.iter().filter(|r| r.0 == "youtube_watch").collect();
+        assert_eq!(watch_rows.len(), 3);
+        assert_eq!(watch_rows[0].2, "Deniz Kenarında izlendi Kanal Alfa");
+        assert_eq!(
+            watch_rows[0].3.as_deref(),
+            Some("https://www.youtube.com/watch?v=aaa111")
+        );
+        assert_eq!(watch_rows[1].2, "Küçük Kedi izlendi");
+        assert_eq!(watch_rows[1].1, Some(1670869800));
+        assert_eq!(watch_rows[2].2, "Yıldızlı Gece izlendi Kanal Gama");
+        assert_eq!(watch_rows[0].1, Some(1670770810));
+
+        let search_rows: Vec<_> = rows.iter().filter(|r| r.0 == "youtube_search").collect();
+        assert_eq!(search_rows.len(), 2);
+        assert_eq!(search_rows[0].2, "deniz manzarası arandı");
+        assert_eq!(
+            search_rows[0].3.as_deref(),
+            Some("https://www.youtube.com/results?search_query=deniz+manzaras%C4%B1")
+        );
+        assert_eq!(search_rows[0].1, Some(1670770810));
+
+        let sub_rows: Vec<_> = rows
+            .iter()
+            .filter(|r| r.0 == "youtube_subscriptions")
+            .collect();
+        assert_eq!(sub_rows.len(), 2);
+        assert_eq!(sub_rows[0].2, "Kanal Alfa");
+        assert_eq!(
+            sub_rows[0].3.as_deref(),
+            Some("https://www.youtube.com/channel/UCaaaa")
+        );
+    }
+
+    #[test]
+    fn english_youtube_rows_unchanged() {
+        let watch_html = format!(
+            "<html><body>{}</body></html>",
+            item(
+                "YouTube",
+                r#"Watched <a href="https://www.youtube.com/watch?v=xyz">Ocean</a><br>Dec 15, 2024, 4:03:00 PM MST"#
+            ),
+        );
+        let search_html = format!(
+            "<html><body>{}</body></html>",
+            item(
+                "YouTube",
+                r#"Searched for <a href="https://www.youtube.com/results?search_query=cats">cats</a><br>Dec 15, 2024, 4:03:00 PM MST"#
+            ),
+        );
+        let subs = "Channel Id,Channel Url,Channel Title\nUCxyz,https://www.youtube.com/channel/UCxyz,Alpha\n";
+
+        let mut fx = Fixture::new();
+        fx.add(
+            "Takeout/YouTube and YouTube Music/history/watch-history.html",
+            &watch_html,
+        );
+        fx.add(
+            "Takeout/YouTube and YouTube Music/history/search-history.html",
+            &search_html,
+        );
+        fx.add(
+            "Takeout/YouTube and YouTube Music/subscriptions/subscriptions.csv",
+            subs,
+        );
+        let svc = fx.service("youtube", "Takeout/YouTube and YouTube Music");
+        parse_youtube(&mut fx.conn, &fx.pool, &Reporter::silent(), &svc).unwrap();
+
+        let rows = fx.rows();
+        let get = |cat: &str, title: &str| {
+            rows.iter()
+                .find(|r| r.0 == cat && r.2 == title)
+                .unwrap_or_else(|| panic!("missing {cat} row {title:?}: {rows:?}"))
+                .clone()
+        };
+        assert_eq!(get("youtube_watch", "Watched Ocean").1, Some(1734303780));
+        assert_eq!(get("youtube_search", "Searched for cats").1, Some(1734303780));
+        assert_eq!(get("youtube_subscriptions", "Alpha").2, "Alpha");
+    }
+
+    #[test]
+    fn turkish_my_activity_parses_by_content() {
+        let html = format!(
+            "<html><body>{}{}</body></html>",
+            item(
+                "Arama",
+                r#"<a href="https://www.google.com/search?q=kedi">kedi</a> arandı<br>11 Ara 2022 18:00:10 GMT+03:00"#
+            ),
+            item(
+                "Arama",
+                r#"<a href="https://www.google.com/url?q=https://example.com/makale&usg=x">ilginç makale</a> arandı<br>12 Ara 2022 21:30:00 GMT+03:00"#
+            ),
+        );
+
+        let mut fx = Fixture::new();
+        fx.add("Takeout/Etkinliğim/Arama/Etkinliğim.html", &html);
+        let svc = fx.service("my_activity", "Takeout/Etkinliğim");
+        parse_my_activity(&mut fx.conn, &fx.pool, &Reporter::silent(), &svc).unwrap();
+
+        let rows = fx.rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "activity:Arama");
+        assert_eq!(rows[0].2, "kedi arandı");
+        assert_eq!(rows[0].3.as_deref(), Some("https://www.google.com/search?q=kedi"));
+        assert_eq!(rows[0].1, Some(1670770810));
+        assert_eq!(rows[1].2, "ilginç makale arandı");
+        assert_eq!(rows[1].3.as_deref(), Some("https://example.com/makale"));
+    }
+
+    #[test]
+    fn english_my_activity_rows_unchanged() {
+        let html = format!(
+            "<html><body>{}</body></html>",
+            item(
+                "Search",
+                r#"Searched for <a href="https://www.google.com/search?q=cats">cats</a><br>Dec 15, 2024, 4:03:00 PM MST"#
+            ),
+        );
+        let mut fx = Fixture::new();
+        fx.add("Takeout/My Activity/Search/MyActivity.html", &html);
+        let svc = fx.service("my_activity", "Takeout/My Activity");
+        parse_my_activity(&mut fx.conn, &fx.pool, &Reporter::silent(), &svc).unwrap();
+
+        let rows = fx.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "activity:Search");
+        assert_eq!(rows[0].2, "Searched for cats");
+        assert_eq!(rows[0].1, Some(1734303780));
     }
 }
