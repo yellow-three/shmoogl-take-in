@@ -14,14 +14,49 @@ interactive user). The repo builds with a fully portable, per-user toolchain:
 | LLVM 22.1.8 portable (`clang+llvm-*-x86_64-pc-windows-msvc.tar.xz`) | `C:\dev\toolchain\clang+llvm-22.1.8-x86_64-pc-windows-msvc` | `lld-link` (linker), `clang-cl` (C compiler for `cc` crates), `llvm-lib` (ar), `llvm-rc` (resource compiler for tauri-winres) |
 | Windows SDK + MSVC CRT via `xwin 0.9.0 splat` | `C:\dev\winsdk` | headers + import libs (um/ucrt/crt, 10.0.26100) |
 
-All of it is wired in **`.cargo/config.toml`** (linker, `RC`, `CC`, `AR`,
-`INCLUDE`, `LIB`). The only external requirement when building:
-**prepend the LLVM `bin` dir to `PATH`** (npm scripts / dev shell):
+All of it is wired in **`.cargo/windows-portable.toml`** (linker, `RC`,
+`CC`, `AR`, `INCLUDE`, `LIB`). It is *not* `.cargo/config.toml` on purpose:
+cargo has no way to scope an `[env]` section to one target, so a global
+config would make `cc-rs` look for `C:\…\clang-cl.exe` on Linux/macOS too.
+Pass the file explicitly when building cargo-only targets:
 
 ```powershell
 $env:PATH = "C:\dev\toolchain\clang+llvm-22.1.8-x86_64-pc-windows-msvc\bin;" + $env:PATH
+cargo --config .cargo/windows-portable.toml build --release -p takein-cli
+```
+
+The only external requirement when building: **prepend the LLVM `bin` dir to
+`PATH`** (npm scripts / dev shell). For the GUI (`npm run tauri dev` /
+`npm run tauri build`) put the file back as a local, git-ignored
+`.cargo/config.toml` so cargo auto-loads it:
+
+```powershell
+$env:PATH = "C:\dev\toolchain\clang+llvm-22.1.8-x86_64-pc-windows-msvc\bin;" + $env:PATH
+Copy-Item .cargo/windows-portable.toml .cargo/config.toml   # local only
 npm run tauri dev
 ```
+
+A regular Windows machine with VS Build Tools, Linux and macOS all build with
+no cargo config at all.
+
+## Building on Linux / macOS
+
+Debian/Ubuntu packages (WebKitGTK 4.1 + bundler tools):
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+  patchelf build-essential
+npm ci
+npm run tauri build        # deb + AppImage (Linux), dmg + app (macOS)
+cargo build --release -p takein-cli
+```
+
+`src-tauri/tauri.linux.conf.json` / `tauri.macos.conf.json` override the
+Windows bundle config (deb/appimage resp. dmg/app, no exiftool resources).
+Exiftool is not bundled there: the app prefers a bundled copy if present and
+otherwise looks for `exiftool` on `PATH` (e.g. `apt install
+libimage-exiftool-perl`). Without it, video/RAW export keeps original
+metadata — photo dates are still written.
 
 Notes:
 - `blake3` is pinned to its `pure` feature — its MASM assembly needs `ml64.exe`

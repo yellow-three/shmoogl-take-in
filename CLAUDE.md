@@ -35,16 +35,35 @@ Histories), and exports everything cleanly organized. Viewer first, migrator
 
 ```powershell
 $env:PATH = "C:\dev\toolchain\clang+llvm-22.1.8-x86_64-pc-windows-msvc\bin;" + $env:PATH
-cargo build --release -p takein-cli    # engine + headless harness
-npm run tauri dev                      # dev app
+cargo --config .cargo/windows-portable.toml build --release -p takein-cli
+npm run tauri dev                      # dev app (see note below)
 npm run tauri build                    # NSIS installer -> target\release\bundle\nsis\
 npx tsc --noEmit                       # frontend typecheck
 cargo test -p takein-core              # unit tests (keep them green)
 ```
 
 The PATH prepend is REQUIRED (lld-link/clang-cl/llvm-rc live there; wiring is
-in `.cargo/config.toml`). Full toolchain story: `docs/DEV-SETUP.md`. On a
-normal machine with VS Build Tools, none of this is needed.
+in `.cargo/windows-portable.toml`, passed via `--config`). For the npm
+commands, copy that file to the (git-ignored) `.cargo/config.toml` locally
+first so cargo auto-loads it — it cannot live there in the repo because its
+`[env]` block would break every non-Windows build. Full toolchain story:
+`docs/DEV-SETUP.md`. On a normal machine with VS Build Tools, none of this is
+needed.
+
+## Building on Linux / macOS
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+  patchelf build-essential
+npm ci
+npm run tauri build                    # deb + AppImage (Linux), dmg + app (macOS)
+cargo build --release -p takein-cli
+```
+
+No cargo config is needed; platform bundle settings live in
+`src-tauri/tauri.linux.conf.json` / `tauri.macos.conf.json`. Exiftool is taken
+from `PATH` when not bundled (`apt install libimage-exiftool-perl`) — export
+degrades gracefully without it. CI mirrors this: `.github/workflows/ci.yml`.
 
 ## Testing — never claim a parser works without running these
 

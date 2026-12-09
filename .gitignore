@@ -6,3 +6,5 @@ smoke/
 *.db-wal
 *.db-shm
 .vite/
+# local-only copy of .cargo/windows-portable.toml (see docs/DEV-SETUP.md)
+.cargo/config.toml
