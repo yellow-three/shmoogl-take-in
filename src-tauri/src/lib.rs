@@ -414,21 +414,29 @@ fn export_last_report(
     export::last_report(&state.conn()?).map_err(err_str)
 }
 
-/// Bundled exiftool sidecar (added at packaging time); dev fallback: repo copy.
+/// Bundled exiftool sidecar (Windows packaging) or a system install on
+/// Linux/macOS; dev fallback: repo copy. `None` only when neither exists —
+/// the export code then skips video/RAW metadata (dates still get written).
 fn find_exiftool(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
     if let Ok(dir) = app.path().resource_dir() {
-        let p = dir.join("binaries").join("exiftool.exe");
-        if p.exists() {
-            return Some(p);
-        }
+        candidates.push(
+            dir.join("binaries")
+                .join(export::exiftool::exiftool_exe()),
+        );
     }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("binaries")
-        .join("exiftool.exe");
-    if dev.exists() {
-        return Some(dev);
-    }
-    None
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(export::exiftool::exiftool_exe()),
+    );
+    // Windows builds always bundle exiftool.exe; elsewhere an `exiftool` on
+    // PATH (e.g. `apt install libimage-exiftool-perl`) is the expected source.
+    #[cfg(windows)]
+    let path_env: Option<std::ffi::OsString> = None;
+    #[cfg(not(windows))]
+    let path_env = std::env::var_os("PATH");
+    export::exiftool::resolve_exiftool(&candidates, path_env.as_deref())
 }
 
 // ============================== takein:// protocol ==============================

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 pub mod calendar;
 pub mod contacts;
+pub mod exiftool;
 pub mod histories;
 pub mod keep;
 pub mod mail;

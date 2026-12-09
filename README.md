@@ -60,8 +60,9 @@ docs/                the planning package (PRD, FORMATS, ARCHITECTURE, …)
 ## Building
 
 Windows: needs Rust (MSVC), Node LTS, and either VS Build Tools **or** the
-portable LLVM+xwin toolchain described in `docs/DEV-SETUP.md` (this repo's
-`.cargo/config.toml` is pre-wired for the portable one).
+portable LLVM+xwin toolchain described in `docs/DEV-SETUP.md` (run cargo with
+`--config .cargo/windows-portable.toml`). Linux/macOS: see
+`docs/DEV-SETUP.md` ("Building on Linux / macOS").
 
 ```powershell
 npm install
