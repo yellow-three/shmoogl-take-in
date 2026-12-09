@@ -47,9 +47,13 @@ fn read_head(pool: &SourcePool, archive_id: i64, path: &str, limit: usize) -> Op
     Some(util::strip_bom(&bytes).to_vec())
 }
 
-/// How much of an activity file to read for service/file detection. The first
-/// item starts within a few hundred bytes, so the classes are always here.
-const ACTIVITY_SNIFF_LIMIT: usize = 16 * 1024;
+/// How much of an activity file to read for service/file detection. Real
+/// HTML exports can prepend a large inline <style>/script block before the
+/// first item (the outer-cell marker may land well past 16 KiB), so sniff far
+/// enough to reach actual items while keeping Drive-like roots cheap. JSON
+/// keeps the small sniff (its markers are near the start).
+const ACTIVITY_HTML_SNIFF_LIMIT: usize = 512 * 1024;
+const ACTIVITY_JSON_SNIFF_LIMIT: usize = 16 * 1024;
 
 /// Every activity item (My Activity and YouTube history, any language) is a
 /// `div.outer-cell` whose header carries the `mdl-typography--title` class.
@@ -232,7 +236,7 @@ pub fn parse_my_activity(
     // so pick them by the shared item markup instead of by leaf name.
     let mut html_files: Vec<(i64, i64, String, i64)> = Vec::new();
     for row in files_under(conn, &svc.root_path, ".html")? {
-        if read_head(pool, row.1, &row.2, ACTIVITY_SNIFF_LIMIT)
+        if read_head(pool, row.1, &row.2, ACTIVITY_HTML_SNIFF_LIMIT)
             .is_some_and(|h| is_activity_html(&h))
         {
             html_files.push(row);
@@ -240,7 +244,7 @@ pub fn parse_my_activity(
     }
     let mut json_files: Vec<(i64, i64, String, i64)> = Vec::new();
     for row in files_under(conn, &svc.root_path, ".json")? {
-        if read_head(pool, row.1, &row.2, ACTIVITY_SNIFF_LIMIT)
+        if read_head(pool, row.1, &row.2, ACTIVITY_JSON_SNIFF_LIMIT)
             .is_some_and(|h| is_activity_json(&h))
         {
             json_files.push(row);
@@ -1156,5 +1160,74 @@ mod tests {
         assert_eq!(rows[0].0, "activity:Search");
         assert_eq!(rows[0].2, "Searched for cats");
         assert_eq!(rows[0].1, Some(1734303780));
+    }
+
+    fn padded_activity_page(items: &str) -> String {
+        let padding = "/* ".to_string() + &"x".repeat(160 * 1024) + " */";
+        let style = format!("<style>{padding} .mdl-typography--title {{ color: red; }}</style>");
+        format!("<html><head>{style}</head><body>{items}</body></html>")
+    }
+
+    #[test]
+    fn my_activity_html_with_large_inline_style_is_parsed() {
+        // Real Turkish exports put a ~140KB inline style block before the first
+        // outer-cell; selection must sniff past it or the file is skipped.
+        let watch = item(
+            "YouTube",
+            r#"<a href="https://www.youtube.com/watch?v=aaa111">Deniz Kenarında</a> izlendi<br>11 Ara 2022 18:00:10 GMT+03:00"#,
+        );
+        let search = item(
+            "Arama",
+            r#"<a href="https://www.google.com/search?q=kedi">kedi</a> arandı<br>11 Ara 2022 18:00:10 GMT+03:00"#,
+        );
+        let mut fx = Fixture::new();
+        fx.add(
+            "Takeout/Etkinliğim/YouTube/Etkinliğim.html",
+            &padded_activity_page(&watch),
+        );
+        fx.add(
+            "Takeout/Etkinliğim/Arama/Etkinliğim.html",
+            &padded_activity_page(&search),
+        );
+        let svc = fx.service("my_activity", "Takeout/Etkinliğim");
+        parse_my_activity(&mut fx.conn, &fx.pool, &Reporter::silent(), &svc).unwrap();
+
+        let rows = fx.rows();
+        assert_eq!(rows.len(), 2);
+        let titles: Vec<&str> = rows.iter().map(|r| r.2.as_str()).collect();
+        assert!(titles.iter().any(|t| t.contains("Deniz Kenarında")));
+        assert!(titles.iter().any(|t| t.contains("kedi")));
+        // 11 Ara 2022 18:00:10 GMT+03:00 = 1670770810 UTC
+        assert!(rows.iter().all(|r| r.1 == Some(1_670_770_810)));
+    }
+
+    #[test]
+    fn youtube_watch_history_with_large_inline_style_is_parsed() {
+        let watch = format!(
+            "{}{}",
+            item(
+                "YouTube",
+                r#"<a href="https://www.youtube.com/watch?v=aaa111">Deniz Kenarında</a> izlendi<br>11 Ara 2022 18:00:10 GMT+03:00"#
+            ),
+            item(
+                "YouTube",
+                r#"<a href="https://www.youtube.com/watch?v=bbb222">Küçük Kedi</a> izlendi<br>12 Ara 2022 21:30:00 GMT+03:00"#
+            ),
+        );
+        let mut fx = Fixture::new();
+        fx.add(
+            "Takeout/YouTube ve YouTube Music/geçmiş/izleme geçmişi.html",
+            &padded_activity_page(&watch),
+        );
+        let svc = fx.service("youtube", "Takeout/YouTube ve YouTube Music");
+        parse_youtube(&mut fx.conn, &fx.pool, &Reporter::silent(), &svc).unwrap();
+
+        let rows = fx.rows();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.0 == "youtube_watch"));
+        assert_eq!(rows[0].2, "Deniz Kenarında izlendi");
+        assert_eq!(rows[0].3.as_deref(), Some("https://www.youtube.com/watch?v=aaa111"));
+        assert_eq!(rows[0].1, Some(1_670_770_810));
+        assert_eq!(rows[1].2, "Küçük Kedi izlendi");
     }
 }

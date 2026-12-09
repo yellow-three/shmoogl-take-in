@@ -170,7 +170,11 @@ fn classify(root: &str, files: &[&FRow], pool: &SourcePool) -> Result<String> {
                 }
             } else if matches!(ext.as_str(), "html" | "htm" | "json") && sniffed < 64 {
                 sniffed += 1;
-                let head = sniff_str(pool, f.archive_id, &f.path, 16 * 1024);
+                // Real exports can prepend a large inline <style>/script block
+                // before the first item, so sniff HTML far enough to reach the
+                // actual outer-cell markers. JSON keeps the small sniff.
+                let limit = if ext == "json" { 16 * 1024 } else { 512 * 1024 };
+                let head = sniff_str(pool, f.archive_id, &f.path, limit);
                 let shaped = if ext == "json" {
                     head.contains("\"header\"")
                         && head.contains("\"time\"")
@@ -564,5 +568,60 @@ mod tests {
             "Kanal Kimliği,Kanal URL'si,Kanal Başlığı\nUCaaa,https://www.youtube.com/channel/UCaaa,Kanal Alfa\n",
         );
         assert_eq!(fx.kinds()["Takeout/YouTube ve YouTube Music"], "youtube");
+    }
+
+    /// Real Turkish exports prepend a huge inline <style>/script block before
+    /// the first item, so the outer-cell marker lands well past 16 KiB while
+    /// mdl-typography--title appears early inside the CSS. Detection must sniff
+    /// past that block.
+    #[test]
+    fn detects_activity_html_past_large_inline_style_block() {
+        let padding = "/* ".to_string() + &"x".repeat(160 * 1024) + " */";
+        let style = format!("<style>{padding} .mdl-typography--title {{ color: red; }}</style>");
+        let watch_item = item(
+            "https://www.youtube.com/watch?v=aaa111",
+            "Deniz Kenarında",
+            " izlendi<br>11 Ara 2022 18:00:10 GMT+03:00",
+        );
+        let search_item = item(
+            "https://www.google.com/search?q=kedi",
+            "kedi",
+            " arandı<br>11 Ara 2022 18:00:10 GMT+03:00",
+        );
+        let page_with_padding = |items: &[String]| {
+            format!("<html><head>{style}</head><body>{}</body></html>", items.concat())
+        };
+
+        let fx = Fixture::new();
+        fx.add(
+            "Takeout/Etkinliğim/YouTube/Etkinliğim.html",
+            &page_with_padding(&[watch_item]),
+        );
+        fx.add(
+            "Takeout/Etkinliğim/Arama/Etkinliğim.html",
+            &page_with_padding(&[search_item]),
+        );
+        let kinds = fx.kinds();
+        assert_eq!(kinds["Takeout/Etkinliğim"], "my_activity");
+    }
+
+    #[test]
+    fn detects_youtube_watch_history_past_large_inline_style_block() {
+        let padding = "/* ".to_string() + &"x".repeat(160 * 1024) + " */";
+        let style = format!("<style>{padding} .mdl-typography--title {{ color: red; }}</style>");
+        let watch_item = item(
+            "https://www.youtube.com/watch?v=aaa111",
+            "Deniz Kenarında",
+            " izlendi<br>11 Ara 2022 18:00:10 GMT+03:00",
+        );
+        let html = format!("<html><head>{style}</head><body>{}</body></html>", watch_item);
+
+        let fx = Fixture::new();
+        fx.add(
+            "Takeout/YouTube ve YouTube Music/geçmiş/izleme geçmişi.html",
+            &html,
+        );
+        let kinds = fx.kinds();
+        assert_eq!(kinds["Takeout/YouTube ve YouTube Music"], "youtube");
     }
 }
