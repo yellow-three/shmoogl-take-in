@@ -70,8 +70,8 @@ MVP handles: detect what's present, dashboard card explains the 2024 situation +
 
 ## 9. YouTube
 
-- **Watch & search history: HTML or JSON — user chooses at export time. Parse both.** JSON: array of `{header, title, titleUrl, time, subtitles[]}`. No watch-duration data exists.
-- Playlists/subscriptions/comments/etc.: **CSV** (`subscriptions.csv`: Channel Id, Channel Url, Channel Title).
+- **Watch & search history: HTML or JSON — user chooses at export time. Parse both.** Folder and file names are localized (`history/watch-history.html` vs `geçmiş/izleme geçmişi.html`): identify a file by its item markup (`div.outer-cell` + `mdl-typography--title`) and decide watch vs search by the item links (`youtube.com/watch?v=` vs `youtube.com/results?search_query=`), never by leaf name. JSON: array of `{header, title, titleUrl, time, subtitles[]}`. No watch-duration data exists.
+- Playlists/subscriptions/comments/etc.: **CSV**. `subscriptions.csv` (en) is 3 columns — Channel Id, Channel Url, Channel Title; other languages translate the headers (`abonelikler.csv`: Kanal Kimliği, Kanal URL'si, Kanal Başlığı), so fall back to those positions when the header is unfamiliar — and never mistake the wide comment exports for subscriptions.
 - Uploaded videos: original media files. Viewer-only territory → Histories tab.
 
 ## 10. Chrome
@@ -81,7 +81,9 @@ MVP handles: detect what's present, dashboard card explains the 2024 situation +
 
 ## 11. My Activity (Search etc.)
 
-- Per-product folders under My Activity, each `MyActivity.json` (or HTML in old exports): `{header, title, titleUrl, time, products[], locationInfos[]}`. google_takeout_parser (MIT) has battle-tested parsing for both HTML and JSON eras — port its logic.
+- Per-product folders under My Activity, each `MyActivity.json` (or HTML in old exports): `{header, title, titleUrl, time, products[], locationInfos[]}`. Folder and file names are localized too (`Etkinliğim/Arama/Etkinliğim.html`); detect the root by shape — one activity file per product subfolder, items carrying `div.outer-cell` + `mdl-typography--title` — and take the product label from the folder name.
+- HTML item shape is identical in every language: header cell, body cell with link(s)/text lines, `<br>date<br>`. The verb may follow the link (`<a>Video</a> izlendi`, "Watched <a>Video</a>"), so build titles from the body lines minus the date line, never from "first text + link text".
+- Dates are localized: `Dec 15, 2024, 4:03:00 PM MST`, `11 Ara 2022 18:00:10 GMT+03:00`, `11 Dec 2022, 18:00:10 GMT+03:00`, `11. Dezember 2022, 18:00:10 MEZ`, `11 déc. 2022, 18:00:10 UTC+1`, `11.12.2022, 18:00:10 MEZ`. `util::parse_activity_html_date` covers short/long month names for en/tr/de/fr/es/it/pt/nl, day-first and month-first order, 12h/24h, numeric dates, and GMT/UTC offsets. google_takeout_parser (MIT) has battle-tested parsing for both HTML and JSON eras — port its logic.
 
 ## 12. Minor services
 
